@@ -76,10 +76,17 @@ export function LeadsBoardView({
       const res = await fetch("/api/cron/sync-gmail", { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Błąd synchronizacji Gmail");
-      setSyncMsg({
-        type: "ok",
-        text: `Pobrano: ${data.fetched ?? 0}, nowe leady: ${data.createdLeads ?? 0}, dopięte odpowiedzi: ${data.appendedMessages ?? 0}, zadatki: ${data.depositsDetected ?? 0}, diff menu: ${data.menuDiffsCreated ?? 0}.`,
-      });
+      if (data.rateLimited) {
+        setSyncMsg({
+          type: "err",
+          text: `${data.message || "Osiągnięto limit zapytań Gemini API (429)."} Nowe leady: ${data.createdLeads ?? 0}, dopięte: ${data.appendedMessages ?? 0}, spam: ${data.skippedSpam ?? 0}.`,
+        });
+      } else {
+        setSyncMsg({
+          type: "ok",
+          text: `Pobrano: ${data.fetched ?? 0}, nowe leady: ${data.createdLeads ?? 0}, dopięte odpowiedzi: ${data.appendedMessages ?? 0}, pominięty spam: ${data.skippedSpam ?? 0}, zadatki: ${data.depositsDetected ?? 0}, diff menu: ${data.menuDiffsCreated ?? 0}.`,
+        });
+      }
       router.refresh();
     } catch (err) {
       setSyncMsg({

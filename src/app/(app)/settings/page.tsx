@@ -1,5 +1,6 @@
 import { requireAuth } from "@/lib/auth-helpers";
 import { isEncryptionConfigured } from "@/lib/crypto";
+import { isEmailSendingLockedByEnv } from "@/lib/email/transport";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceConfig } from "@/lib/workspace";
 import { SettingsView } from "@/components/settings/SettingsView";
@@ -99,6 +100,7 @@ export default async function SettingsPage({
       integrations={integrations}
       googleWorkspaceOAuthConfigured={googleWorkspaceOAuthConfigured}
       encryptionConfigured={isEncryptionConfigured()}
+      emailSendingLockedByEnv={isEmailSendingLockedByEnv()}
       isAdmin={currentUser.isAdmin}
       vapidPublicKey={process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || ""}
       myPushCount={myPushCount}

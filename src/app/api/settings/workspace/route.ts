@@ -24,6 +24,7 @@ const updateWorkspaceSchema = z.object({
   aiModelDraft: z.string().min(1).optional(),
   profitabilityRulesJson: profitabilityRulesSchema.optional(),
   taskCategoriesJson: z.array(z.string().min(1)).optional(),
+  emailSendingEnabled: z.boolean().optional(),
   sharedGoogleCalendarId: z.string().nullable().optional().or(z.literal("")),
   zombieThresholdDays: z.coerce.number().int().min(1).max(365).optional(),
   followUpSilenceHours: z.coerce.number().int().min(1).max(720).optional(),
@@ -88,6 +89,9 @@ export async function PATCH(req: Request) {
     }
     if (d.taskCategoriesJson !== undefined) {
       data.taskCategoriesJson = d.taskCategoriesJson;
+    }
+    if (d.emailSendingEnabled !== undefined) {
+      data.emailSendingEnabled = d.emailSendingEnabled;
     }
     if (d.sharedGoogleCalendarId !== undefined) {
       data.sharedGoogleCalendarId = d.sharedGoogleCalendarId

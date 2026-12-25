@@ -1,15 +1,33 @@
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { prisma } from "@/lib/prisma";
-import type {
-  EmailSyncResult,
-  EmailTransportProvider,
-  IncomingEmailMessage,
-  OutgoingEmailReply,
+import { getWorkspaceConfig } from "@/lib/workspace";
+import {
+  EMAIL_SENDING_DISABLED_MESSAGE,
+  hasGmailSendScope,
+  isEmailSendingAllowed,
+  type EmailSyncResult,
+  type EmailTransportProvider,
+  type IncomingEmailMessage,
+  type OutgoingEmailReply,
 } from "@/lib/email/transport";
 
 const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
 const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024; // 4 MB
+
+export class GmailAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GmailAuthError";
+  }
+}
+
+export class EmailSendingBlockedError extends Error {
+  constructor(message = EMAIL_SENDING_DISABLED_MESSAGE) {
+    super(message);
+    this.name = "EmailSendingBlockedError";
+  }
+}
 
 interface GmailHeader {
   name?: string;
@@ -97,6 +115,7 @@ function collectAttachmentMeta(
 export class GmailApiProvider implements EmailTransportProvider {
   readonly provider = "GMAIL_OAUTH" as const;
   readonly accountEmail: string;
+  readonly scopes: string | null;
   private readonly integrationId: string;
   private accessToken: string;
   private refreshToken: string | null;
@@ -108,12 +127,14 @@ export class GmailApiProvider implements EmailTransportProvider {
     accessToken: string;
     refreshToken: string | null;
     tokenExpiresAt: Date | null;
+    scopes: string | null;
   }) {
     this.integrationId = params.integrationId;
     this.accountEmail = params.accountEmail;
     this.accessToken = params.accessToken;
     this.refreshToken = params.refreshToken;
     this.tokenExpiresAt = params.tokenExpiresAt;
+    this.scopes = params.scopes;
   }
 
   private async ensureValidAccessToken(): Promise<string> {
@@ -130,13 +151,13 @@ export class GmailApiProvider implements EmailTransportProvider {
         where: { id: this.integrationId },
         data: { status: "EXPIRED", lastError: "Brak refresh tokena — połącz konto ponownie." },
       });
-      throw new Error("Brak refresh tokena dla integracji Gmail.");
+      throw new GmailAuthError("Brak refresh tokena dla integracji Gmail.");
     }
 
     const clientId = process.env.GOOGLE_WORKSPACE_CLIENT_ID?.trim();
     const clientSecret = process.env.GOOGLE_WORKSPACE_CLIENT_SECRET?.trim();
     if (!clientId || !clientSecret) {
-      throw new Error("Brak GOOGLE_WORKSPACE_CLIENT_ID / SECRET w .env.");
+      throw new GmailAuthError("Brak GOOGLE_WORKSPACE_CLIENT_ID / SECRET w .env.");
     }
 
     const res = await fetch(GOOGLE_TOKEN_URL, {
@@ -163,7 +184,7 @@ export class GmailApiProvider implements EmailTransportProvider {
         where: { id: this.integrationId },
         data: { status: "EXPIRED", lastError: msg },
       });
-      throw new Error(`Nie udało się odświeżyć tokena Gmail: ${msg}`);
+      throw new GmailAuthError(`Nie udało się odświeżyć tokena Gmail: ${msg}`);
     }
 
     this.accessToken = data.access_token;
@@ -197,6 +218,9 @@ export class GmailApiProvider implements EmailTransportProvider {
 
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
+      if (res.status === 401 || res.status === 403) {
+        throw new GmailAuthError(`Gmail API error ${res.status}: ${errText}`);
+      }
       throw new Error(`Gmail API error ${res.status}: ${errText}`);
     }
     return (await res.json()) as T;
@@ -207,7 +231,7 @@ export class GmailApiProvider implements EmailTransportProvider {
     cursor?: string;
     maxResults?: number;
   }): Promise<EmailSyncResult> {
-    const maxResults = options?.maxResults ?? 20;
+    const maxResults = options?.maxResults ?? 5;
     let query = `in:inbox -from:${this.accountEmail}`;
     if (options?.since) {
       const afterEpoch = Math.floor(options.since.getTime() / 1000) - 60;
@@ -217,6 +241,14 @@ export class GmailApiProvider implements EmailTransportProvider {
     const listRes = await this.gmailFetch<{
       messages?: Array<{ id: string; threadId: string }>;
     }>(`/messages?maxResults=${maxResults}&q=${encodeURIComponent(query)}`);
+
+    // Successful Gmail call confirms OAuth health — clear any transient error status
+    await prisma.workspaceIntegration
+      .update({
+        where: { id: this.integrationId },
+        data: { status: "CONNECTED", lastError: null },
+      })
+      .catch(() => {});
 
     const msgRefs = listRes.messages ?? [];
     const messages: IncomingEmailMessage[] = [];
@@ -290,6 +322,9 @@ export class GmailApiProvider implements EmailTransportProvider {
       });
     }
 
+    // Sort oldest -> newest for deterministic thread processing
+    messages.sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime());
+
     return { messages };
   }
 
@@ -297,6 +332,12 @@ export class GmailApiProvider implements EmailTransportProvider {
     externalId: string;
     threadId: string;
   }> {
+    // Hard server-side read-only lock (layer 3)
+    const config = await getWorkspaceConfig();
+    if (!isEmailSendingAllowed(config) || !hasGmailSendScope(this.scopes)) {
+      throw new EmailSendingBlockedError();
+    }
+
     const subject = reply.subject.toLowerCase().startsWith("re:")
       ? reply.subject
       : `Re: ${reply.subject}`;
@@ -349,11 +390,16 @@ export class GmailApiProvider implements EmailTransportProvider {
 export async function getActiveGmailProvider(): Promise<{
   provider: GmailApiProvider;
   integrationId: string;
+  scopes: string | null;
 } | null> {
+  // Allow recovering integrations marked ERROR if a refresh token is present
   const integration = await prisma.workspaceIntegration.findFirst({
     where: {
       provider: "GMAIL_OAUTH",
-      status: "CONNECTED",
+      OR: [
+        { status: "CONNECTED" },
+        { status: "ERROR", encryptedRefreshToken: { not: null } },
+      ],
     },
     orderBy: { updatedAt: "desc" },
   });
@@ -368,7 +414,8 @@ export async function getActiveGmailProvider(): Promise<{
       ? decryptSecret(integration.encryptedRefreshToken)
       : null,
     tokenExpiresAt: integration.tokenExpiresAt,
+    scopes: integration.scopes,
   });
 
-  return { provider, integrationId: integration.id };
+  return { provider, integrationId: integration.id, scopes: integration.scopes };
 }

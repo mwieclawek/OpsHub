@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiAuth } from "@/lib/auth-helpers";
+import { syncTaskToGoogleCalendar } from "@/lib/calendar/googleCalendar";
 import { taskChecklistItemSchema } from "@/lib/types";
 
 const createTaskSchema = z.object({
@@ -119,6 +120,10 @@ export async function POST(req: Request) {
         processInstance: { select: { id: true, name: true } },
       },
     });
+
+    if (created.dueDate) {
+      syncTaskToGoogleCalendar(created.id).catch(() => {});
+    }
 
     return NextResponse.json(
       {

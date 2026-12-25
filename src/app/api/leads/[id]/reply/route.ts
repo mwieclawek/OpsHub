@@ -2,11 +2,22 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiAuth } from "@/lib/auth-helpers";
-import { getActiveGmailProvider } from "@/lib/email/gmailProvider";
+import {
+  EmailSendingBlockedError,
+  getActiveGmailProvider,
+} from "@/lib/email/gmailProvider";
+import {
+  EMAIL_SENDING_DISABLED_MESSAGE,
+  hasGmailSendScope,
+  isEmailSendingAllowed,
+} from "@/lib/email/transport";
+import { getWorkspaceConfig } from "@/lib/workspace";
 
 // ============================================================
 // Reply to client via Gmail thread.
-// SECURITY: NEVER queries or includes InternalNote!
+// SECURITY:
+// 1. Hard read-only lock when !isEmailSendingAllowed(config) or scope is readonly.
+// 2. NEVER queries or includes InternalNote!
 // ============================================================
 
 const replySchema = z.object({
@@ -21,6 +32,14 @@ export async function POST(
 ) {
   const authResult = await requireApiAuth();
   if (authResult.error) return authResult.error;
+
+  const config = await getWorkspaceConfig();
+  if (!isEmailSendingAllowed(config)) {
+    return NextResponse.json(
+      { error: EMAIL_SENDING_DISABLED_MESSAGE },
+      { status: 403 }
+    );
+  }
 
   const { id } = await context.params;
   try {
@@ -63,6 +82,13 @@ export async function POST(
             "Brak podłączonej skrzynki Google Workspace. Podłącz ją w Ustawienia → Integracje.",
         },
         { status: 400 }
+      );
+    }
+
+    if (!hasGmailSendScope(active.scopes)) {
+      return NextResponse.json(
+        { error: EMAIL_SENDING_DISABLED_MESSAGE },
+        { status: 403 }
       );
     }
 
@@ -113,6 +139,9 @@ export async function POST(
       },
     });
   } catch (err) {
+    if (err instanceof EmailSendingBlockedError) {
+      return NextResponse.json({ error: err.message }, { status: 403 });
+    }
     console.error("Lead reply error:", err);
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Błąd wysyłki wiadomości" },

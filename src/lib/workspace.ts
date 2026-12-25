@@ -27,6 +27,7 @@ export function serializeWorkspaceConfig(row: {
   aiModelDraft: string;
   profitabilityRulesJson: unknown;
   taskCategoriesJson: unknown;
+  emailSendingEnabled: boolean;
   sharedGoogleCalendarId: string | null;
   zombieThresholdDays: number;
   followUpSilenceHours: number;
@@ -68,6 +69,7 @@ export function serializeWorkspaceConfig(row: {
       ? parsedRules.data
       : DEFAULT_PROFITABILITY_RULES,
     taskCategoriesJson: categories.length > 0 ? categories : DEFAULT_TASK_CATEGORIES,
+    emailSendingEnabled: Boolean(row.emailSendingEnabled),
     sharedGoogleCalendarId: row.sharedGoogleCalendarId,
     zombieThresholdDays: row.zombieThresholdDays,
     followUpSilenceHours: row.followUpSilenceHours,

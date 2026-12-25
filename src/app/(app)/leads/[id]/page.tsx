@@ -3,6 +3,7 @@ import { requireAuth } from "@/lib/auth-helpers";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceConfig } from "@/lib/workspace";
 import { getAllZonesDTO, getLeadDetailDTO } from "@/lib/leads";
+import { hasGmailSendScope, isEmailSendingAllowed } from "@/lib/email/transport";
 import { LeadDetailView } from "@/components/leads/LeadDetailView";
 
 export const dynamic = "force-dynamic";
@@ -25,14 +26,23 @@ export default async function LeadDetailPage({
     }),
     getAllZonesDTO(),
     prisma.workspaceIntegration.findFirst({
-      where: { provider: "GMAIL_OAUTH", status: "CONNECTED" },
-      select: { id: true },
+      where: {
+        provider: "GMAIL_OAUTH",
+        OR: [
+          { status: "CONNECTED" },
+          { status: "ERROR", encryptedRefreshToken: { not: null } },
+        ],
+      },
+      select: { id: true, scopes: true },
     }),
   ]);
 
   if (!lead) {
     notFound();
   }
+
+  const emailSendingAllowed =
+    isEmailSendingAllowed(config) && hasGmailSendScope(gmailIntegration?.scopes);
 
   return (
     <LeadDetailView
@@ -41,6 +51,7 @@ export default async function LeadDetailPage({
       users={users}
       zones={zones}
       gmailConnected={Boolean(gmailIntegration)}
+      emailSendingAllowed={emailSendingAllowed}
     />
   );
 }

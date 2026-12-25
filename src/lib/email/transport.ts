@@ -4,6 +4,28 @@
 // Future providers (e.g. ImapSmtpProvider) implement this same contract.
 // ============================================================
 
+export const EMAIL_SENDING_DISABLED_MESSAGE =
+  "Wysyłanie maili z aplikacji jest zablokowane (tryb tylko do odczytu). Skopiuj szkic i wyślij odpowiedź bezpośrednio w Gmailu.";
+
+export function isEmailSendingLockedByEnv(): boolean {
+  return process.env.DISABLE_EMAIL_SENDING === "true";
+}
+
+export function isEmailSendingAllowed(config: { emailSendingEnabled?: boolean }): boolean {
+  if (isEmailSendingLockedByEnv()) return false;
+  return Boolean(config.emailSendingEnabled);
+}
+
+export function hasGmailSendScope(scopes: string | null | undefined): boolean {
+  if (!scopes) return false;
+  const list = scopes.split(/\s+/).filter(Boolean);
+  return (
+    list.includes("https://www.googleapis.com/auth/gmail.modify") ||
+    list.includes("https://www.googleapis.com/auth/gmail.send") ||
+    list.includes("https://mail.google.com/")
+  );
+}
+
 export interface IncomingEmailMessage {
   externalId: string;
   threadId: string;

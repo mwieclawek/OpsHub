@@ -1,13 +1,10 @@
 import { NextResponse } from "next/server";
 import { requireApiAdmin } from "@/lib/auth-helpers";
 import { isEncryptionConfigured, signOAuthState } from "@/lib/crypto";
+import { isEmailSendingAllowed } from "@/lib/email/transport";
+import { getWorkspaceConfig } from "@/lib/workspace";
 
 const GOOGLE_OAUTH_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
-const WORKSPACE_SCOPES = [
-  "https://www.googleapis.com/auth/gmail.modify",
-  "https://www.googleapis.com/auth/calendar.events",
-  "email",
-].join(" ");
 
 function getBaseUrl(req: Request): string {
   const configured = process.env.AUTH_URL?.trim();
@@ -30,6 +27,18 @@ export async function GET(req: Request) {
     );
   }
 
+  const config = await getWorkspaceConfig();
+  const sendingAllowed = isEmailSendingAllowed(config);
+  const gmailScope = sendingAllowed
+    ? "https://www.googleapis.com/auth/gmail.modify"
+    : "https://www.googleapis.com/auth/gmail.readonly";
+
+  const workspaceScopes = [
+    gmailScope,
+    "https://www.googleapis.com/auth/calendar.events",
+    "email",
+  ].join(" ");
+
   const reqUrl = new URL(req.url);
   const label = reqUrl.searchParams.get("label")?.trim() || "";
 
@@ -43,10 +52,9 @@ export async function GET(req: Request) {
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: "code",
-    scope: WORKSPACE_SCOPES,
+    scope: workspaceScopes,
     access_type: "offline",
     prompt: "consent",
-    include_granted_scopes: "true",
     state,
   });
 

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiAuth } from "@/lib/auth-helpers";
+import { syncTaskToGoogleCalendar } from "@/lib/calendar/googleCalendar";
 import { taskChecklistItemSchema } from "@/lib/types";
 
 const updateTaskSchema = z.object({
@@ -81,6 +82,15 @@ export async function PATCH(
         },
       },
     });
+
+    if (
+      parsed.data.dueDate !== undefined ||
+      parsed.data.status !== undefined ||
+      parsed.data.zombieAction !== undefined ||
+      parsed.data.title !== undefined
+    ) {
+      syncTaskToGoogleCalendar(updated.id).catch(() => {});
+    }
 
     return NextResponse.json({
       id: updated.id,

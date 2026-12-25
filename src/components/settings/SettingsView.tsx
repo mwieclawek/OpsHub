@@ -43,6 +43,7 @@ interface SettingsViewProps {
   integrations: WorkspaceIntegrationDTO[];
   googleWorkspaceOAuthConfigured: boolean;
   encryptionConfigured: boolean;
+  emailSendingLockedByEnv: boolean;
   isAdmin: boolean;
   vapidPublicKey: string;
   myPushCount: number;
@@ -94,6 +95,7 @@ export function SettingsView({
   integrations,
   googleWorkspaceOAuthConfigured,
   encryptionConfigured,
+  emailSendingLockedByEnv,
   isAdmin,
   vapidPublicKey,
   myPushCount,
@@ -133,6 +135,9 @@ export function SettingsView({
   );
   const [busy, setBusy] = React.useState(false);
   const [integrationLabel, setIntegrationLabel] = React.useState("");
+  const [emailSendingEnabled, setEmailSendingEnabled] = React.useState(
+    config.emailSendingEnabled
+  );
   const [catalog, setCatalog] = React.useState<CachedCatalog>(config.cachedCatalogJson);
 
   // ---- WorkspaceConfig state ----
@@ -557,6 +562,33 @@ export function SettingsView({
     }
   }
 
+  async function toggleEmailSending(nextValue: boolean) {
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/settings/workspace", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emailSendingEnabled: nextValue }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Błąd zapisu ustawienia wysyłki");
+      setEmailSendingEnabled(Boolean(data.emailSendingEnabled));
+      setStatusMsg({
+        type: "ok",
+        text: "Zapisano ustawienie wysyłania maili. Pamiętaj o ponownym połączeniu konta Google, aby zaktualizować zakres uprawnień (scope).",
+      });
+      router.refresh();
+    } catch (err) {
+      setStatusMsg({
+        type: "err",
+        text: err instanceof Error ? err.message : "Wystąpił błąd.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function triggerGmailSyncNow() {
     setStatusMsg(null);
     setBusy(true);
@@ -564,10 +596,17 @@ export function SettingsView({
       const res = await fetch("/api/cron/sync-gmail", { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Błąd synchronizacji Gmail");
-      setStatusMsg({
-        type: "ok",
-        text: `Sync Gmail OK — pobrano: ${data.fetched ?? 0}, nowe leady: ${data.createdLeads ?? 0}, odpowiedzi: ${data.appendedMessages ?? 0}.`,
-      });
+      if (data.rateLimited) {
+        setStatusMsg({
+          type: "err",
+          text: `${data.message || "Osiągnięto limit zapytań Gemini API (429)."} Przetworzono — nowe leady: ${data.createdLeads ?? 0}, odpowiedzi: ${data.appendedMessages ?? 0}, spam: ${data.skippedSpam ?? 0}.`,
+        });
+      } else {
+        setStatusMsg({
+          type: "ok",
+          text: `Sync Gmail OK — pobrano: ${data.fetched ?? 0}, nowe leady: ${data.createdLeads ?? 0}, odpowiedzi: ${data.appendedMessages ?? 0}, pominięty spam: ${data.skippedSpam ?? 0}.`,
+        });
+      }
       router.refresh();
     } catch (err) {
       setStatusMsg({
@@ -1699,6 +1738,32 @@ export function SettingsView({
                 </div>
               )}
 
+              <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-800">
+                    <span>Wysyłanie maili z aplikacji</span>
+                    {emailSendingLockedByEnv ? (
+                      <Badge variant="warning">Zablokowane w .env</Badge>
+                    ) : emailSendingEnabled ? (
+                      <Badge variant="info">ODCZYT + WYSYŁKA</Badge>
+                    ) : (
+                      <Badge variant="warning">TYLKO ODCZYT</Badge>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    {emailSendingLockedByEnv
+                      ? "Zmienna DISABLE_EMAIL_SENDING=true wymusza tryb gmail.readonly niezależnie od ustawienia w bazie."
+                      : "Zmiana trybu wymaga ponownego połączenia konta Google, aby zaktualizować scope OAuth (gmail.readonly vs gmail.modify)."}
+                  </p>
+                </div>
+                <Switch
+                  checked={!emailSendingLockedByEnv && emailSendingEnabled}
+                  disabled={!isAdmin || busy || emailSendingLockedByEnv}
+                  onCheckedChange={toggleEmailSending}
+                  label="Wysyłanie maili z aplikacji"
+                />
+              </div>
+
               <div className="flex flex-col gap-3 rounded-lg border border-slate-200 p-4 sm:flex-row sm:items-end">
                 <div className="flex-1">
                   <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -1753,6 +1818,21 @@ export function SettingsView({
                           >
                             {item.status}
                           </Badge>
+                          {item.provider === "GMAIL_OAUTH" && (() => {
+                            const hasSend =
+                              !emailSendingLockedByEnv &&
+                              emailSendingEnabled &&
+                              Boolean(
+                                item.scopes?.includes("gmail.modify") ||
+                                  item.scopes?.includes("gmail.send") ||
+                                  item.scopes?.includes("https://mail.google.com/")
+                              );
+                            return (
+                              <Badge variant={hasSend ? "info" : "warning"}>
+                                {hasSend ? "ODCZYT + WYSYŁKA" : "TYLKO ODCZYT"}
+                              </Badge>
+                            );
+                          })()}
                           {item.hasRefreshToken && (
                             <Badge variant="info">Refresh token zapisany</Badge>
                           )}
@@ -1831,25 +1911,80 @@ export function SettingsView({
           </Card>
 
           <Card>
-            <CardHeader>
-              <CardTitle>Status synchronizacji</CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-3 text-sm sm:grid-cols-2">
-              <div className="rounded-lg border border-slate-200 p-3">
-                <p className="text-xs text-slate-500">Ostatni Gmail Sync</p>
-                <p className="font-medium text-slate-900">
-                  {config.lastGmailSyncAt
-                    ? formatDateTimePL(config.lastGmailSyncAt)
-                    : "Jeszcze nie uruchomiono (Faza 2)"}
-                </p>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+              <CardTitle>Status synchronizacji i narzędzia</CardTitle>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href="/calendar"
+                  className="inline-flex h-8 items-center rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900 hover:bg-slate-50"
+                >
+                  Otwórz Kalendarz
+                </a>
+                {isAdmin && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={async () => {
+                      setStatusMsg(null);
+                      setBusy(true);
+                      try {
+                        const res = await fetch("/api/cron/daily-radar", {
+                          method: "POST",
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) throw new Error(data.error || "Błąd Daily Radar");
+                        setStatusMsg({
+                          type: "ok",
+                          text: `Daily Radar OK — odnowione cykliczne: ${data.renewedRecurringTasks ?? 0}, wysłane push: ${data.notificationsSent ?? 0}.`,
+                        });
+                        router.refresh();
+                      } catch (err) {
+                        setStatusMsg({
+                          type: "err",
+                          text: err instanceof Error ? err.message : "Wystąpił błąd.",
+                        });
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    Uruchom Daily Radar
+                  </Button>
+                )}
               </div>
-              <div className="rounded-lg border border-slate-200 p-3">
-                <p className="text-xs text-slate-500">Ostatni Cron Radar</p>
-                <p className="font-medium text-slate-900">
-                  {config.lastRadarCronAt
-                    ? formatDateTimePL(config.lastRadarCronAt)
-                    : "Jeszcze nie uruchomiono (Faza 3)"}
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded-lg border border-slate-200 p-3">
+                  <p className="text-xs text-slate-500">Ostatni Gmail Sync</p>
+                  <p className="font-medium text-slate-900">
+                    {config.lastGmailSyncAt
+                      ? formatDateTimePL(config.lastGmailSyncAt)
+                      : "Jeszcze nie uruchomiono"}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-3">
+                  <p className="text-xs text-slate-500">Ostatni Cron Radar</p>
+                  <p className="font-medium text-slate-900">
+                    {config.lastRadarCronAt
+                      ? formatDateTimePL(config.lastRadarCronAt)
+                      : "Jeszcze nie uruchomiono"}
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                <p className="font-semibold text-slate-700">
+                  Publiczny formularz zgłoszeń QR (dla personelu):
                 </p>
+                <a
+                  href={`/report/${config.qrReportSecretSlug}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1 inline-block font-mono text-blue-700 hover:underline"
+                >
+                  /report/{config.qrReportSecretSlug}
+                </a>
               </div>
             </CardContent>
           </Card>

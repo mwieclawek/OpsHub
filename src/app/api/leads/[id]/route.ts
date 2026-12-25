@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiAuth } from "@/lib/auth-helpers";
+import { syncLeadToGoogleCalendar } from "@/lib/calendar/googleCalendar";
 import { checkIsExclusiveBuyout } from "@/lib/economics/calculator";
 import { getLeadDetailDTO, recalculateLeadEconomicsFromDb } from "@/lib/leads";
 import { eventMenuSchema, extraChargeSchema } from "@/lib/types";
@@ -228,6 +229,19 @@ export async function PATCH(
     }
 
     const dto = await getLeadDetailDTO(updated.id);
+
+    // Non-blocking 1-way Google Calendar sync on relevant changes
+    if (
+      d.status !== undefined ||
+      d.eventDate !== undefined ||
+      d.eventTimeSlot !== undefined ||
+      d.zoneId !== undefined ||
+      d.guestCount !== undefined ||
+      d.isExclusiveBuyout !== undefined
+    ) {
+      syncLeadToGoogleCalendar(updated.id).catch(() => {});
+    }
+
     return NextResponse.json(dto);
   } catch (err) {
     console.error("Update lead error:", err);

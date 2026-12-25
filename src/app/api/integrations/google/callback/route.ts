@@ -141,7 +141,7 @@ export async function GET(req: Request) {
         encryptedAccessToken,
         ...(encryptedRefreshToken ? { encryptedRefreshToken } : {}),
         tokenExpiresAt,
-        scopes: tokens.scope || existing?.scopes || null,
+        scopes: tokens.scope || null,
         status: "CONNECTED",
         lastError: null,
       },

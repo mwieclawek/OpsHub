@@ -41,6 +41,7 @@ interface LeadDetailViewProps {
   users: Pick<UserDTO, "id" | "name" | "colorHex" | "roleLabel">[];
   zones: ZoneDTO[];
   gmailConnected: boolean;
+  emailSendingAllowed: boolean;
 }
 
 type MainTab = "overview" | "menu";
@@ -75,6 +76,7 @@ export function LeadDetailView({
   users,
   zones,
   gmailConnected,
+  emailSendingAllowed,
 }: LeadDetailViewProps) {
   const router = useRouter();
   const [lead, setLead] = React.useState<LeadDetailDTO>(initialLead);
@@ -131,6 +133,7 @@ export function LeadDetailView({
   // Client reply
   const [replyText, setReplyText] = React.useState(lead.aiDraftReply || "");
   const [markOfferSent, setMarkOfferSent] = React.useState(false);
+  const [copiedDraft, setCopiedDraft] = React.useState(false);
 
   // Menu editor
   const [menu, setMenu] = React.useState<EventMenu>(lead.eventMenuJson || EMPTY_MENU);
@@ -1078,35 +1081,70 @@ export function LeadDetailView({
                 </Button>
               </CardHeader>
               <CardContent className="space-y-3">
+                {!emailSendingAllowed && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    <Badge variant="warning">Tryb tylko do odczytu</Badge>
+                    <span>
+                      Wysyłanie z aplikacji zablokowane — skopiuj szkic i wyślij odpowiedź
+                      bezpośrednio w Gmailu.
+                    </span>
+                  </div>
+                )}
                 <Textarea
                   rows={8}
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   placeholder="Wpisz odpowiedź lub wygeneruj szkic AI..."
                 />
-                <label className="flex items-center gap-2 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={markOfferSent}
-                    onChange={(e) => setMarkOfferSent(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300"
-                  />
-                  Oznacz leada jako „Oferta wysłana” po wysłaniu
-                </label>
+                {emailSendingAllowed && (
+                  <label className="flex items-center gap-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={markOfferSent}
+                      onChange={(e) => setMarkOfferSent(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300"
+                    />
+                    Oznacz leada jako „Oferta wysłana” po wysłaniu
+                  </label>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-500">
-                    {gmailConnected
-                      ? "Gmail lokalu podłączony."
-                      : "Podłącz skrzynkę w Ustawienia → Integracje, aby wysyłać."}
-                  </span>
-                  <Button
-                    size="sm"
-                    disabled={busy || !gmailConnected || !lead.clientEmail || !replyText.trim()}
-                    onClick={handleSendReply}
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    Wyślij z Gmaila
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={emailSendingAllowed ? "outline" : "default"}
+                      disabled={!replyText.trim()}
+                      onClick={() => {
+                        navigator.clipboard.writeText(replyText).catch(() => {});
+                        setCopiedDraft(true);
+                        setTimeout(() => setCopiedDraft(false), 2000);
+                      }}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      {copiedDraft ? "Skopiowano!" : "Kopiuj szkic"}
+                    </Button>
+                    {lead.gmailThreadId && (
+                      <a
+                        href={`https://mail.google.com/mail/u/0/#all/${lead.gmailThreadId}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900 hover:bg-slate-50"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Otwórz w Gmailu
+                      </a>
+                    )}
+                  </div>
+                  {emailSendingAllowed && (
+                    <Button
+                      size="sm"
+                      disabled={busy || !gmailConnected || !lead.clientEmail || !replyText.trim()}
+                      onClick={handleSendReply}
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      Wyślij z Gmaila
+                    </Button>
+                  )}
                 </div>
               </CardContent>
             </Card>

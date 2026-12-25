@@ -97,6 +97,7 @@ export interface WorkspaceConfigDTO {
   aiModelDraft: string;
   profitabilityRulesJson: ProfitabilityRules;
   taskCategoriesJson: string[];
+  emailSendingEnabled: boolean;
   sharedGoogleCalendarId: string | null;
   zombieThresholdDays: number;
   followUpSilenceHours: number;
@@ -420,6 +421,7 @@ export const FALLBACK_WORKSPACE_CONFIG: WorkspaceConfigDTO = {
   aiModelDraft: process.env.GEMINI_MODEL_DRAFT || "gemini-3.5-flash-lite",
   profitabilityRulesJson: DEFAULT_PROFITABILITY_RULES,
   taskCategoriesJson: DEFAULT_TASK_CATEGORIES,
+  emailSendingEnabled: false,
   sharedGoogleCalendarId: null,
   zombieThresholdDays: 10,
   followUpSilenceHours: 72,

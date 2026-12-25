@@ -107,6 +107,7 @@ model WorkspaceConfig {
   taskCategoriesJson     Json @default("[\"Operacje\",\"Kuchnia\",\"Sala\",\"Marketing\",\"Administracja\"]")
 
   // System & Integrations
+  emailSendingEnabled    Boolean   @default(false)
   sharedGoogleCalendarId String?
   zombieThresholdDays    Int       @default(10)
   followUpSilenceHours   Int       @default(72)
@@ -448,4 +449,13 @@ model WorkspaceIntegration {
 
   @@unique([provider, accountEmail])
   @@index([provider, status])
+}
+
+model ProcessedEmail {
+  externalId  String   @id
+  threadId    String
+  outcome     String   // "LEAD_CREATED" | "SPAM_SKIPPED" | "APPENDED"
+  processedAt DateTime @default(now())
+
+  @@index([threadId])
 }

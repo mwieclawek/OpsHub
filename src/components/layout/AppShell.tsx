@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   Briefcase,
+  CalendarDays,
   CalendarPlus,
   CheckSquare,
   KanbanSquare,
@@ -304,6 +305,23 @@ export function AppShell({
               </Link>
             );
           })}
+          <Link
+            href="/calendar"
+            className={cn(
+              "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
+              pathname.startsWith("/calendar")
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            )}
+            style={
+              pathname.startsWith("/calendar")
+                ? { backgroundColor: config.accentColorHex }
+                : undefined
+            }
+          >
+            <CalendarDays className="h-4 w-4" />
+            <span>Kalendarz</span>
+          </Link>
         </nav>
 
         <div className="border-t border-slate-200 p-4">

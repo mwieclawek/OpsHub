@@ -29,12 +29,24 @@ export const profitabilityRulesSchema = z.object({
 
 export type ProfitabilityRules = z.infer<typeof profitabilityRulesSchema>;
 
+export const catalogPackageSectionSchema = z.object({
+  title: z.string().min(1),
+  servingStyle: z.string().optional().default(""),
+  pickMin: z.coerce.number().int().min(0).nullable().optional(),
+  pickMax: z.coerce.number().int().min(0).nullable().optional(),
+  perPersonNote: z.string().nullable().optional(),
+  items: z.array(z.string()).default([]),
+});
+
+export type CatalogPackageSection = z.infer<typeof catalogPackageSectionSchema>;
+
 export const catalogPackageSchema = z.object({
   slug: z.string().min(1),
   name: z.string().min(1),
   pricePerPerson: z.coerce.number().min(0),
   currency: z.string().default("PLN"),
   description: z.string().optional().default(""),
+  sections: z.array(catalogPackageSectionSchema).default([]),
   rules: z.record(z.string(), z.unknown()).optional(),
 });
 

@@ -21,7 +21,14 @@ interface PublicClientMenuProps {
   mode: "FORM" | "READ_ONLY_CONFIRM";
   submittedAt: string | null;
   initialMenu: EventMenu | null;
-  catalogSections: Array<{ title: string; servingStyle: string; items: string[] }>;
+  catalogSections: Array<{
+    title: string;
+    servingStyle: string;
+    pickMin?: number | null;
+    pickMax?: number | null;
+    perPersonNote?: string | null;
+    items: string[];
+  }>;
 }
 
 export function PublicClientMenu({
@@ -215,9 +222,21 @@ export function PublicClientMenu({
                 <div key={idx} className="space-y-2">
                   <div>
                     <h3 className="font-semibold text-slate-900">{section.title}</h3>
-                    {section.servingStyle && (
-                      <p className="text-xs text-slate-500">{section.servingStyle}</p>
-                    )}
+                    <p className="text-xs text-slate-500">
+                      {[
+                        section.servingStyle,
+                        section.pickMin != null && section.pickMax != null
+                          ? section.pickMin === section.pickMax
+                            ? `Wybierz dokładnie: ${section.pickMax}`
+                            : `Wybierz: ${section.pickMin}–${section.pickMax}`
+                          : section.pickMax != null
+                            ? `Wybierz maks.: ${section.pickMax}`
+                            : null,
+                        section.perPersonNote,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
                   </div>
                   <div className="grid gap-2 sm:grid-cols-2">
                     {section.items.map((dish) => {

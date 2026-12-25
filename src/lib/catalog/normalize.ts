@@ -1,4 +1,8 @@
-import { cachedCatalogSchema, type CachedCatalog } from "@/lib/types";
+import {
+  cachedCatalogSchema,
+  type CachedCatalog,
+  type CatalogPackageSection,
+} from "@/lib/types";
 
 function formatServingStyle(raw: unknown): string {
   if (typeof raw !== "string" || !raw.trim()) return "";
@@ -23,6 +27,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  * Supports:
  * 1. Native format: { packages: [...], menuSections: [...] }
  * 2. Public Restaurant Catalog schema (v1.0): { venue, regularMenu, eventOffers }
+ *    - Each active eventOffer keeps its OWN sections[] inside pkg.sections[].
+ *    - Top-level menuSections[] contains EXCLUSIVELY regularMenu.categories[].
  */
 export function normalizeExternalCatalog(
   raw: unknown,
@@ -49,10 +55,6 @@ export function normalizeExternalCatalog(
       : fallbackCurrency;
 
   const packages: CachedCatalog["packages"] = [];
-  const sectionMap = new Map<
-    string,
-    { title: string; servingStyle: string; items: Set<string> }
-  >();
 
   for (const offerRaw of asArray(root.eventOffers)) {
     const offer = asRecord(offerRaw);
@@ -83,25 +85,16 @@ export function normalizeExternalCatalog(
       descParts.push(`Min. ${offer.minGuests} os.`);
     }
 
-    const offerSections = asArray(offer.sections);
-    for (const secRaw of offerSections) {
+    const offerSectionsRaw = asArray(offer.sections);
+    const packageSections: CatalogPackageSection[] = [];
+
+    for (const secRaw of offerSectionsRaw) {
       const sec = asRecord(secRaw);
       if (!sec) continue;
       const title = typeof sec.title === "string" ? sec.title.trim() : "";
       if (!title) continue;
-      const servingStyle = formatServingStyle(sec.defaultServingStyle);
-      const key = title.toLowerCase();
-      if (!sectionMap.has(key)) {
-        sectionMap.set(key, {
-          title,
-          servingStyle,
-          items: new Set<string>(),
-        });
-      }
-      const bucket = sectionMap.get(key)!;
-      if (!bucket.servingStyle && servingStyle) {
-        bucket.servingStyle = servingStyle;
-      }
+
+      const items: string[] = [];
       for (const optRaw of asArray(sec.options)) {
         const opt = asRecord(optRaw);
         const optName =
@@ -110,8 +103,20 @@ export function normalizeExternalCatalog(
             : typeof optRaw === "string"
               ? optRaw.trim()
               : "";
-        if (optName) bucket.items.add(optName);
+        if (optName) items.push(optName);
       }
+
+      packageSections.push({
+        title,
+        servingStyle: formatServingStyle(sec.defaultServingStyle),
+        pickMin: typeof sec.pickMin === "number" ? sec.pickMin : null,
+        pickMax: typeof sec.pickMax === "number" ? sec.pickMax : null,
+        perPersonNote:
+          typeof sec.perPersonNote === "string" && sec.perPersonNote.trim()
+            ? sec.perPersonNote.trim()
+            : null,
+        items,
+      });
     }
 
     packages.push({
@@ -120,6 +125,7 @@ export function normalizeExternalCatalog(
       pricePerPerson: Number.isFinite(price) && price >= 0 ? price : 0,
       currency,
       description: descParts.join(" · "),
+      sections: packageSections,
       rules: {
         ...(typeof offer.vatRate === "number" ? { vatRate: offer.vatRate } : {}),
         ...(typeof offer.durationLabel === "string"
@@ -128,38 +134,37 @@ export function normalizeExternalCatalog(
         ...(typeof offer.minGuests === "number" ? { minGuests: offer.minGuests } : {}),
         ...(typeof offer.maxGuests === "number" ? { maxGuests: offer.maxGuests } : {}),
         ...(typeof offer.extraNotes === "string" ? { extraNotes: offer.extraNotes } : {}),
-        ...(offerSections.length > 0 ? { sections: offerSections } : {}),
       },
     });
   }
 
-  // Fallback to regularMenu.categories if eventOffers provided no sections
-  if (sectionMap.size === 0) {
-    const regularMenu = asRecord(root.regularMenu);
-    for (const catRaw of asArray(regularMenu?.categories)) {
-      const cat = asRecord(catRaw);
-      if (!cat) continue;
-      const title = typeof cat.name === "string" ? cat.name.trim() : "";
-      if (!title) continue;
-      const key = title.toLowerCase();
-      if (!sectionMap.has(key)) {
-        sectionMap.set(key, { title, servingStyle: "", items: new Set<string>() });
-      }
-      const bucket = sectionMap.get(key)!;
-      for (const itemRaw of asArray(cat.items)) {
-        const item = asRecord(itemRaw);
-        if (item?.isAvailable === false) continue;
-        const itemName = typeof item?.name === "string" ? item.name.trim() : "";
-        if (itemName) bucket.items.add(itemName);
-      }
+  // Top-level menuSections strictly represents the regular (a la carte) menu
+  const regularMenu = asRecord(root.regularMenu);
+  const regularSectionMap = new Map<string, { title: string; items: Set<string> }>();
+
+  for (const catRaw of asArray(regularMenu?.categories)) {
+    const cat = asRecord(catRaw);
+    if (!cat) continue;
+    const title = typeof cat.name === "string" ? cat.name.trim() : "";
+    if (!title) continue;
+    const key = title.toLowerCase();
+    if (!regularSectionMap.has(key)) {
+      regularSectionMap.set(key, { title, items: new Set<string>() });
+    }
+    const bucket = regularSectionMap.get(key)!;
+    for (const itemRaw of asArray(cat.items)) {
+      const item = asRecord(itemRaw);
+      if (item?.isAvailable === false) continue;
+      const itemName = typeof item?.name === "string" ? item.name.trim() : "";
+      if (itemName) bucket.items.add(itemName);
     }
   }
 
   const menuSections: CachedCatalog["menuSections"] = Array.from(
-    sectionMap.values()
+    regularSectionMap.values()
   ).map((b) => ({
     title: b.title,
-    servingStyle: b.servingStyle,
+    servingStyle: "",
     items: Array.from(b.items),
   }));
 

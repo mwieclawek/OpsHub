@@ -557,6 +557,28 @@ export function SettingsView({
     }
   }
 
+  async function triggerGmailSyncNow() {
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/cron/sync-gmail", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Błąd synchronizacji Gmail");
+      setStatusMsg({
+        type: "ok",
+        text: `Sync Gmail OK — pobrano: ${data.fetched ?? 0}, nowe leady: ${data.createdLeads ?? 0}, odpowiedzi: ${data.appendedMessages ?? 0}.`,
+      });
+      router.refresh();
+    } catch (err) {
+      setStatusMsg({
+        type: "err",
+        text: err instanceof Error ? err.message : "Błąd synchronizacji Gmail.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function disconnectIntegration(id: string) {
     if (!window.confirm("Czy na pewno odłączyć tę skrzynkę od lokalu?")) return;
     setStatusMsg(null);
@@ -999,6 +1021,7 @@ export function SettingsView({
                               pricePerPerson: 150,
                               currency: config.currency,
                               description: "",
+                              sections: [],
                             },
                           ],
                         }))
@@ -1091,15 +1114,227 @@ export function SettingsView({
                         }))
                       }
                     />
+
+                    {/* Per-package event menu sections */}
+                    <div className="space-y-2 border-t border-slate-200 pt-2">
+                      <div className="flex items-center justify-between">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          Menu pakietu ({(pkg.sections ?? []).length} sekcji)
+                        </p>
+                        {isAdmin && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              setCatalog((prev) => ({
+                                ...prev,
+                                packages: prev.packages.map((p, i) =>
+                                  i === idx
+                                    ? {
+                                        ...p,
+                                        sections: [
+                                          ...(p.sections ?? []),
+                                          {
+                                            title: "Nowa sekcja",
+                                            servingStyle: "",
+                                            pickMin: null,
+                                            pickMax: null,
+                                            perPersonNote: null,
+                                            items: [],
+                                          },
+                                        ],
+                                      }
+                                    : p
+                                ),
+                              }))
+                            }
+                          >
+                            + Sekcja pakietu
+                          </Button>
+                        )}
+                      </div>
+
+                      {(pkg.sections ?? []).map((pSec, sIdx) => (
+                        <div
+                          key={sIdx}
+                          className="space-y-1.5 rounded-md border border-slate-200 bg-white p-2.5"
+                        >
+                          <div className="grid gap-2 sm:grid-cols-12">
+                            <Input
+                              className="h-8 text-xs sm:col-span-3"
+                              disabled={!isAdmin}
+                              placeholder="Sekcja (np. Zupa)"
+                              value={pSec.title}
+                              onChange={(e) =>
+                                setCatalog((prev) => ({
+                                  ...prev,
+                                  packages: prev.packages.map((p, i) =>
+                                    i === idx
+                                      ? {
+                                          ...p,
+                                          sections: (p.sections ?? []).map((ps, j) =>
+                                            j === sIdx
+                                              ? { ...ps, title: e.target.value }
+                                              : ps
+                                          ),
+                                        }
+                                      : p
+                                  ),
+                                }))
+                              }
+                            />
+                            <Input
+                              className="h-8 text-xs sm:col-span-3"
+                              disabled={!isAdmin}
+                              placeholder="Serwowanie"
+                              value={pSec.servingStyle}
+                              onChange={(e) =>
+                                setCatalog((prev) => ({
+                                  ...prev,
+                                  packages: prev.packages.map((p, i) =>
+                                    i === idx
+                                      ? {
+                                          ...p,
+                                          sections: (p.sections ?? []).map((ps, j) =>
+                                            j === sIdx
+                                              ? { ...ps, servingStyle: e.target.value }
+                                              : ps
+                                          ),
+                                        }
+                                      : p
+                                  ),
+                                }))
+                              }
+                            />
+                            <Input
+                              className="h-8 text-xs sm:col-span-2"
+                              type="number"
+                              min={0}
+                              disabled={!isAdmin}
+                              placeholder="Min"
+                              value={pSec.pickMin ?? ""}
+                              onChange={(e) =>
+                                setCatalog((prev) => ({
+                                  ...prev,
+                                  packages: prev.packages.map((p, i) =>
+                                    i === idx
+                                      ? {
+                                          ...p,
+                                          sections: (p.sections ?? []).map((ps, j) =>
+                                            j === sIdx
+                                              ? {
+                                                  ...ps,
+                                                  pickMin: e.target.value
+                                                    ? Number(e.target.value)
+                                                    : null,
+                                                }
+                                              : ps
+                                          ),
+                                        }
+                                      : p
+                                  ),
+                                }))
+                              }
+                            />
+                            <Input
+                              className="h-8 text-xs sm:col-span-2"
+                              type="number"
+                              min={0}
+                              disabled={!isAdmin}
+                              placeholder="Max"
+                              value={pSec.pickMax ?? ""}
+                              onChange={(e) =>
+                                setCatalog((prev) => ({
+                                  ...prev,
+                                  packages: prev.packages.map((p, i) =>
+                                    i === idx
+                                      ? {
+                                          ...p,
+                                          sections: (p.sections ?? []).map((ps, j) =>
+                                            j === sIdx
+                                              ? {
+                                                  ...ps,
+                                                  pickMax: e.target.value
+                                                    ? Number(e.target.value)
+                                                    : null,
+                                                }
+                                              : ps
+                                          ),
+                                        }
+                                      : p
+                                  ),
+                                }))
+                              }
+                            />
+                            {isAdmin && (
+                              <div className="flex justify-end sm:col-span-2">
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  className="h-8 text-red-600"
+                                  onClick={() =>
+                                    setCatalog((prev) => ({
+                                      ...prev,
+                                      packages: prev.packages.map((p, i) =>
+                                        i === idx
+                                          ? {
+                                              ...p,
+                                              sections: (p.sections ?? []).filter(
+                                                (_, j) => j !== sIdx
+                                              ),
+                                            }
+                                          : p
+                                      ),
+                                    }))
+                                  }
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                          <Textarea
+                            className="min-h-[56px] text-xs"
+                            disabled={!isAdmin}
+                            rows={2}
+                            placeholder="Pozycje (oddzielone przecinkami lub nowymi liniami)..."
+                            value={pSec.items.join(", ")}
+                            onChange={(e) =>
+                              setCatalog((prev) => ({
+                                ...prev,
+                                packages: prev.packages.map((p, i) =>
+                                  i === idx
+                                    ? {
+                                        ...p,
+                                        sections: (p.sections ?? []).map((ps, j) =>
+                                          j === sIdx
+                                            ? {
+                                                ...ps,
+                                                items: e.target.value
+                                                  .split(/[,\n]/)
+                                                  .map((x) => x.trim())
+                                                  .filter(Boolean),
+                                              }
+                                            : ps
+                                        ),
+                                      }
+                                    : p
+                                ),
+                              }))
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 ))}
               </div>
 
-              {/* Menu Sections */}
+              {/* Regular Menu Sections */}
               <div className="space-y-3 border-t border-slate-200 pt-4">
                 <div className="flex items-center justify-between">
                   <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
-                    Sekcje standardowego menu ({catalog.menuSections.length})
+                    Karta główna / Menu regularne ({catalog.menuSections.length})
                   </p>
                   {isAdmin && (
                     <Button
@@ -1439,6 +1674,31 @@ export function SettingsView({
                 </div>
               </div>
 
+              {(!googleWorkspaceOAuthConfigured || !encryptionConfigured) && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
+                  <strong>Jak aktywować podłączenie skrzynki Google Workspace:</strong>
+                  <ol className="mt-1 list-decimal space-y-0.5 pl-4">
+                    <li>
+                      W pliku <code>.env</code> uzupełnij{" "}
+                      <code>GOOGLE_WORKSPACE_CLIENT_ID</code> oraz{" "}
+                      <code>GOOGLE_WORKSPACE_CLIENT_SECRET</code> (to{" "}
+                      <strong>osobne</strong> zmienne od <code>AUTH_GOOGLE_ID</code> /{" "}
+                      <code>AUTH_GOOGLE_SECRET</code>, które służą wyłącznie do logowania
+                      użytkowników).
+                    </li>
+                    <li>
+                      W Google Cloud Console dodaj autoryzowany Redirect URI:{" "}
+                      <code>
+                        {typeof window !== "undefined"
+                          ? `${window.location.origin}/api/integrations/google/callback`
+                          : "/api/integrations/google/callback"}
+                      </code>
+                    </li>
+                    <li>Zrestartuj serwer (<code>npm run dev</code>), aby wczytać nowe zmienne.</li>
+                  </ol>
+                </div>
+              )}
+
               <div className="flex flex-col gap-3 rounded-lg border border-slate-200 p-4 sm:flex-row sm:items-end">
                 <div className="flex-1">
                   <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -1509,16 +1769,29 @@ export function SettingsView({
                           <p className="text-xs text-red-600">{item.lastError}</p>
                         )}
                       </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="text-red-600 hover:bg-red-50 hover:text-red-700"
-                        disabled={busy}
-                        onClick={() => disconnectIntegration(item.id)}
-                      >
-                        <Unplug className="h-4 w-4" />
-                        Odłącz
-                      </Button>
+                      <div className="flex flex-wrap gap-2">
+                        {item.provider === "GMAIL_OAUTH" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={triggerGmailSyncNow}
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            Synchronizuj teraz
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                          disabled={busy}
+                          onClick={() => disconnectIntegration(item.id)}
+                        >
+                          <Unplug className="h-4 w-4" />
+                          Odłącz
+                        </Button>
+                      </div>
                     </div>
                   ))
                 )}

@@ -100,22 +100,27 @@ export function LeadsBoardView({
             Imprezy okolicznościowe, grupy i wydarzenia B2B.
           </p>
         </div>
-        {isAdmin && (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={syncing || !gmailConnected}
-            onClick={handleSyncGmail}
-            title={
-              gmailConnected
-                ? "Pobierz nowe maile ze skrzynki lokalu"
-                : "Podłącz skrzynkę w Ustawienia → Integracje"
-            }
-          >
-            <RefreshCw className={cn("h-4 w-4", syncing && "animate-spin")} />
-            {syncing ? "Synchronizacja..." : "Synchronizuj Gmail"}
-          </Button>
-        )}
+        {isAdmin &&
+          (gmailConnected ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={syncing}
+              onClick={handleSyncGmail}
+              title="Pobierz nowe maile ze skrzynki lokalu"
+            >
+              <RefreshCw className={cn("h-4 w-4", syncing && "animate-spin")} />
+              {syncing ? "Synchronizacja..." : "Synchronizuj Gmail"}
+            </Button>
+          ) : (
+            <Link
+              href="/settings?tab=integrations"
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-medium text-amber-900 hover:bg-amber-100"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Podłącz Gmail (Ustawienia)
+            </Link>
+          ))}
       </div>
 
       {syncMsg && (

@@ -72,20 +72,24 @@ export async function parseMenuFromText(options: {
   const selectedPackage = options.offerTemplateSlug
     ? catalog.packages.find((p) => p.slug === options.offerTemplateSlug) ?? null
     : null;
+  const referenceSections =
+    selectedPackage && selectedPackage.sections.length > 0
+      ? selectedPackage.sections
+      : catalog.menuSections;
 
   const systemInstruction = `Jesteś asystentem szefa kuchni i managera lokalu "${options.config.venueName}".
 Mapujesz wiadomości klienta na ustrukturyzowane menu imprezy (JSON).
 Zasady:
-- Jeśli pozycja pasuje do standardowego katalogu menu, oznacz isCustom=false, requiresKitchenApproval=false.
+- Jeśli pozycja pasuje do sekcji wybranego pakietu (lub katalogu menu), oznacz isCustom=false, requiresKitchenApproval=false.
 - Jeśli pozycja wykracza poza katalog (prośba indywidualna, tort, danie specjalne), oznacz isCustom=true oraz requiresKitchenApproval=true.
 - Jeśli przekazano istniejące menu (existingMenu), połącz je z wykrytymi zmianami z wiadomości klienta (zachowaj niezmienione sekcje i zaktualizuj zmienione).
-- W missingOrDiscrepancies wypisz braki względem zasad wybranego pakietu lub niejasności (np. brak podanego sposobu serwowania, nieokreślona liczba diet).`;
+- W missingOrDiscrepancies wypisz braki względem limitów pickMin/pickMax wybranego pakietu lub niejasności (np. brak podanego sposobu serwowania, nieokreślona liczba diet).`;
 
   const prompt = `Wybrany pakiet:
 ${JSON.stringify(selectedPackage, null, 2)}
 
-Standardowy katalog menu:
-${JSON.stringify(catalog.menuSections, null, 2)}
+Sekcje referencyjne dla tego pakietu (z limitami pickMin/pickMax):
+${JSON.stringify(referenceSections, null, 2)}
 
 Istniejące menu (jeśli jest):
 ${JSON.stringify(options.existingMenu ?? null, null, 2)}

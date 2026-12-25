@@ -28,6 +28,7 @@ export async function GET(
         guestCount: true,
         eventType: true,
         dietaryNotes: true,
+        offerTemplateSlug: true,
         clientMenuLinkMode: true,
         clientMenuSubmittedAt: true,
         eventMenuJson: true,
@@ -39,6 +40,19 @@ export async function GET(
   if (!lead) {
     return NextResponse.json({ error: "Link jest nieprawidłowy lub wygasł." }, { status: 404 });
   }
+
+  const matchedPkg = lead.offerTemplateSlug
+    ? config.cachedCatalogJson.packages.find((p) => p.slug === lead.offerTemplateSlug)
+    : null;
+  const catalogSections =
+    matchedPkg && matchedPkg.sections.length > 0
+      ? matchedPkg.sections
+      : config.cachedCatalogJson.menuSections.map((s) => ({
+          ...s,
+          pickMin: null,
+          pickMax: null,
+          perPersonNote: null,
+        }));
 
   const rawMenu = parseEventMenu(lead.eventMenuJson);
   const sanitizedMenu = rawMenu
@@ -74,7 +88,7 @@ export async function GET(
     mode: lead.clientMenuLinkMode,
     submittedAt: lead.clientMenuSubmittedAt?.toISOString() ?? null,
     menu: sanitizedMenu,
-    catalogSections: config.cachedCatalogJson.menuSections,
+    catalogSections,
   });
 }
 

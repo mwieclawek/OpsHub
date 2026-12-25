@@ -24,6 +24,7 @@ export default async function PublicMenuPage({
         eventDate: true,
         eventTimeSlot: true,
         guestCount: true,
+        offerTemplateSlug: true,
         clientMenuLinkMode: true,
         clientMenuSubmittedAt: true,
         eventMenuJson: true,
@@ -35,6 +36,19 @@ export default async function PublicMenuPage({
   if (!lead) {
     notFound();
   }
+
+  const matchedPkg = lead.offerTemplateSlug
+    ? config.cachedCatalogJson.packages.find((p) => p.slug === lead.offerTemplateSlug)
+    : null;
+  const catalogSections =
+    matchedPkg && matchedPkg.sections.length > 0
+      ? matchedPkg.sections
+      : config.cachedCatalogJson.menuSections.map((s) => ({
+          ...s,
+          pickMin: null,
+          pickMax: null,
+          perPersonNote: null,
+        }));
 
   const rawMenu = parseEventMenu(lead.eventMenuJson);
   const sanitizedMenu = rawMenu
@@ -72,7 +86,7 @@ export default async function PublicMenuPage({
       mode={lead.clientMenuLinkMode}
       submittedAt={lead.clientMenuSubmittedAt?.toISOString() ?? null}
       initialMenu={sanitizedMenu}
-      catalogSections={config.cachedCatalogJson.menuSections}
+      catalogSections={catalogSections}
     />
   );
 }

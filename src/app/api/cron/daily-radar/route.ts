@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { recordCronRun } from "@/lib/cron-log";
 import { verifyCronOrAdmin } from "@/lib/webhook-auth";
 import { getWorkspaceConfig } from "@/lib/workspace";
 import { sendPushToUser } from "@/lib/push";
@@ -142,6 +143,21 @@ async function runDailyRadar(req: Request) {
   await prisma.workspaceConfig.update({
     where: { id: "default" },
     data: { lastRadarCronAt: now },
+  });
+
+  await recordCronRun({
+    jobName: "daily-radar",
+    status: "OK",
+    summary: `Push: ${notificationsSent}, odnowione cykliczne: ${renewedRecurringTasks}, zombie: ${zombieTasks.length}, ciche oferty: ${silentOffers.length}`,
+    detailsJson: {
+      renewedRecurringTasks,
+      dueTasksCount: dueTasks.length,
+      zombieTasksCount: zombieTasks.length,
+      silentOffersCount: silentOffers.length,
+      overdueDepositsCount: overdueDeposits.length,
+      notificationsSent,
+    },
+    startedAt: now,
   });
 
   return NextResponse.json({

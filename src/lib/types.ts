@@ -229,6 +229,16 @@ export interface WorkspaceIntegrationDTO {
   createdAt: string;
 }
 
+export interface CronRunLogDTO {
+  id: string;
+  jobName: string;
+  status: string;
+  summary: string | null;
+  durationMs: number;
+  startedAt: string;
+  finishedAt: string;
+}
+
 // ============================================================
 // Phase 2: Hybrid Menu, Diff, Extra Charges, Economics & Lead DTOs
 // ============================================================

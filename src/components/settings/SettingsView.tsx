@@ -27,6 +27,7 @@ import { PushNotificationManager } from "@/components/pwa/PushNotificationManage
 import { cn, formatDateTimePL } from "@/lib/utils";
 import type {
   CachedCatalog,
+  CronRunLogDTO,
   ProcessStep,
   ProcessTemplateDTO,
   UserDTO,
@@ -41,6 +42,7 @@ interface SettingsViewProps {
   zones: ZoneDTO[];
   templates: ProcessTemplateDTO[];
   integrations: WorkspaceIntegrationDTO[];
+  cronLogs: CronRunLogDTO[];
   googleWorkspaceOAuthConfigured: boolean;
   encryptionConfigured: boolean;
   emailSendingLockedByEnv: boolean;
@@ -93,6 +95,7 @@ export function SettingsView({
   zones,
   templates,
   integrations,
+  cronLogs,
   googleWorkspaceOAuthConfigured,
   encryptionConfigured,
   emailSendingLockedByEnv,
@@ -612,6 +615,38 @@ export function SettingsView({
       setStatusMsg({
         type: "err",
         text: err instanceof Error ? err.message : "Błąd synchronizacji Gmail.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function testIntegrationConnection(id: string) {
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/integrations/google/${id}/test`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "Test połączenia nie powiódł się.");
+      }
+      const calInfo =
+        data.calendarOk === null
+          ? "Kalendarz: nie skonfigurowano"
+          : data.calendarOk
+            ? "Kalendarz: OK"
+            : "Kalendarz: błąd dostępu";
+      setStatusMsg({
+        type: "ok",
+        text: `Połączenie OK (${data.accountEmail}) · Gmail: OK · ${calInfo} · Tryb: ${data.mode}.`,
+      });
+      router.refresh();
+    } catch (err) {
+      setStatusMsg({
+        type: "err",
+        text: err instanceof Error ? err.message : "Błąd testu połączenia.",
       });
     } finally {
       setBusy(false);
@@ -1851,15 +1886,25 @@ export function SettingsView({
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {item.provider === "GMAIL_OAUTH" && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={busy}
-                            onClick={triggerGmailSyncNow}
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            Synchronizuj teraz
-                          </Button>
+                          <>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => testIntegrationConnection(item.id)}
+                            >
+                              Testuj połączenie
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={triggerGmailSyncNow}
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              Synchronizuj teraz
+                            </Button>
+                          </>
                         )}
                         <Button
                           size="sm"
@@ -1988,6 +2033,70 @@ export function SettingsView({
               </div>
             </CardContent>
           </Card>
+
+          {isAdmin && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm">
+                  Logi cronów i synchronizacji (ostatnie 20)
+                </CardTitle>
+                <CardDescription>
+                  Historia uruchomień <code>sync-gmail</code>, <code>daily-radar</code> i{" "}
+                  <code>calendar-sync</code>.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                {cronLogs.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-slate-400">
+                    Brak zarejestrowanych uruchomień.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-slate-500">
+                          <th className="py-2 pr-3 font-medium">Zadanie</th>
+                          <th className="py-2 pr-3 font-medium">Status</th>
+                          <th className="py-2 pr-3 font-medium">Data</th>
+                          <th className="py-2 pr-3 font-medium">Czas</th>
+                          <th className="py-2 font-medium">Podsumowanie</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {cronLogs.map((log) => (
+                          <tr key={log.id} className="align-top">
+                            <td className="whitespace-nowrap py-2 pr-3 font-mono font-medium text-slate-800">
+                              {log.jobName}
+                            </td>
+                            <td className="whitespace-nowrap py-2 pr-3">
+                              <Badge
+                                variant={
+                                  log.status === "OK"
+                                    ? "success"
+                                    : log.status === "PARTIAL_RATE_LIMIT"
+                                      ? "warning"
+                                      : "danger"
+                                }
+                              >
+                                {log.status}
+                              </Badge>
+                            </td>
+                            <td className="whitespace-nowrap py-2 pr-3 text-slate-500">
+                              {formatDateTimePL(log.startedAt)}
+                            </td>
+                            <td className="whitespace-nowrap py-2 pr-3 text-slate-500">
+                              {log.durationMs} ms
+                            </td>
+                            <td className="py-2 text-slate-700">{log.summary || "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
 

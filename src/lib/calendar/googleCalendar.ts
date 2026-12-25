@@ -1,9 +1,12 @@
-import { decryptSecret, encryptSecret } from "@/lib/crypto";
+import {
+  getValidWorkspaceGoogleToken,
+  WorkspaceGoogleTokenError,
+} from "@/lib/integrations/googleToken";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceConfig } from "@/lib/workspace";
 
 const GOOGLE_CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3";
-const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const CALENDAR_FETCH_TIMEOUT_MS = 20_000;
 
 export interface CalendarSyncOutcome {
   synced: boolean;
@@ -13,100 +16,33 @@ export interface CalendarSyncOutcome {
   reason?: string;
 }
 
-async function getCalendarAuth(): Promise<{
-  integrationId: string;
-  accessToken: string;
-  calendarId: string;
-  timezone: string;
-} | { skipped: true; reason: string }> {
+async function getCalendarAuth(): Promise<
+  | { accessToken: string; calendarId: string }
+  | { skipped: true; reason: string }
+> {
   const config = await getWorkspaceConfig();
   const calendarId = config.sharedGoogleCalendarId?.trim();
   if (!calendarId) {
     return { skipped: true, reason: "Brak skonfigurowanego sharedGoogleCalendarId." };
   }
 
-  const integration = await prisma.workspaceIntegration.findFirst({
-    where: {
-      provider: "GMAIL_OAUTH",
-      OR: [
-        { status: "CONNECTED" },
-        { status: "ERROR", encryptedRefreshToken: { not: null } },
-      ],
-    },
-    orderBy: { updatedAt: "desc" },
-  });
-
-  if (!integration || !integration.encryptedAccessToken) {
-    return { skipped: true, reason: "Brak podłączonego konta Google Workspace." };
-  }
-
-  if (
-    integration.scopes &&
-    !integration.scopes.includes("https://www.googleapis.com/auth/calendar")
-  ) {
+  try {
+    const tokenData = await getValidWorkspaceGoogleToken({
+      requireCalendarScope: true,
+    });
+    return {
+      accessToken: tokenData.accessToken,
+      calendarId,
+    };
+  } catch (err) {
+    if (err instanceof WorkspaceGoogleTokenError) {
+      return { skipped: true, reason: err.message };
+    }
     return {
       skipped: true,
-      reason: "Podłączone konto nie ma uprawnień Google Calendar (calendar.events).",
+      reason: err instanceof Error ? err.message : "Błąd autoryzacji kalendarza.",
     };
   }
-
-  let accessToken = decryptSecret(integration.encryptedAccessToken);
-  const bufferMs = 60 * 1000;
-
-  if (
-    integration.tokenExpiresAt &&
-    integration.tokenExpiresAt.getTime() - bufferMs <= Date.now()
-  ) {
-    if (!integration.encryptedRefreshToken) {
-      return { skipped: true, reason: "Token wygasł i brak refresh tokena." };
-    }
-    const clientId = process.env.GOOGLE_WORKSPACE_CLIENT_ID?.trim();
-    const clientSecret = process.env.GOOGLE_WORKSPACE_CLIENT_SECRET?.trim();
-    if (!clientId || !clientSecret) {
-      return { skipped: true, reason: "Brak GOOGLE_WORKSPACE_CLIENT_ID / SECRET." };
-    }
-
-    const refreshToken = decryptSecret(integration.encryptedRefreshToken);
-    const res = await fetch(GOOGLE_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: refreshToken,
-        grant_type: "refresh_token",
-      }),
-    });
-
-    const data = (await res.json()) as {
-      access_token?: string;
-      expires_in?: number;
-      error?: string;
-    };
-    if (!res.ok || !data.access_token) {
-      return { skipped: true, reason: data.error || "Nie udało się odświeżyć tokena." };
-    }
-
-    accessToken = data.access_token;
-    await prisma.workspaceIntegration.update({
-      where: { id: integration.id },
-      data: {
-        encryptedAccessToken: encryptSecret(accessToken),
-        tokenExpiresAt: data.expires_in
-          ? new Date(Date.now() + data.expires_in * 1000)
-          : null,
-        status: "CONNECTED",
-        lastError: null,
-      },
-    });
-  }
-
-  return {
-    integrationId: integration.id,
-    accessToken,
-    calendarId,
-    timezone: config.timezone || "Europe/Warsaw",
-  };
 }
 
 function toDateOnly(d: Date): string {
@@ -124,22 +60,31 @@ async function calendarRequest<T>(
   path: string,
   init?: RequestInit
 ): Promise<{ ok: true; data: T } | { ok: false; status: number; text: string }> {
-  const res = await fetch(`${GOOGLE_CALENDAR_API_BASE}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    return { ok: false, status: res.status, text };
+  try {
+    const res = await fetch(`${GOOGLE_CALENDAR_API_BASE}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+        ...(init?.headers || {}),
+      },
+      signal: AbortSignal.timeout(CALENDAR_FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      return { ok: false, status: res.status, text };
+    }
+    if (res.status === 204) {
+      return { ok: true, data: {} as T };
+    }
+    return { ok: true, data: (await res.json()) as T };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      text: err instanceof Error ? err.message : "Network error",
+    };
   }
-  if (res.status === 204) {
-    return { ok: true, data: {} as T };
-  }
-  return { ok: true, data: (await res.json()) as T };
 }
 
 export async function syncLeadToGoogleCalendar(
@@ -172,7 +117,6 @@ export async function syncLeadToGoogleCalendar(
 
   const encodedCal = encodeURIComponent(auth.calendarId);
 
-  // Remove from calendar if cancelled/archived
   if (
     (lead.status === "LOST" || lead.status === "ARCHIVED" || !lead.eventDate) &&
     lead.googleCalendarEventId
@@ -189,7 +133,6 @@ export async function syncLeadToGoogleCalendar(
     return { synced: true, deleted: true, eventId: null };
   }
 
-  // Only CONFIRMED events with an eventDate are exported
   if (lead.status !== "CONFIRMED" || !lead.eventDate) {
     return { synced: false, skipped: true, reason: "Lead nie jest potwierdzony." };
   }

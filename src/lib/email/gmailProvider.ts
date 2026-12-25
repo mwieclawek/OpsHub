@@ -1,4 +1,7 @@
-import { decryptSecret, encryptSecret } from "@/lib/crypto";
+import {
+  getValidWorkspaceGoogleToken,
+  WorkspaceGoogleTokenError,
+} from "@/lib/integrations/googleToken";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceConfig } from "@/lib/workspace";
 import {
@@ -12,8 +15,8 @@ import {
 } from "@/lib/email/transport";
 
 const GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me";
-const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024; // 4 MB
+const GMAIL_FETCH_TIMEOUT_MS = 20_000;
 
 export class GmailAuthError extends Error {
   constructor(message: string) {
@@ -117,92 +120,29 @@ export class GmailApiProvider implements EmailTransportProvider {
   readonly accountEmail: string;
   readonly scopes: string | null;
   private readonly integrationId: string;
-  private accessToken: string;
-  private refreshToken: string | null;
-  private tokenExpiresAt: Date | null;
 
   constructor(params: {
     integrationId: string;
     accountEmail: string;
-    accessToken: string;
-    refreshToken: string | null;
-    tokenExpiresAt: Date | null;
     scopes: string | null;
   }) {
     this.integrationId = params.integrationId;
     this.accountEmail = params.accountEmail;
-    this.accessToken = params.accessToken;
-    this.refreshToken = params.refreshToken;
-    this.tokenExpiresAt = params.tokenExpiresAt;
     this.scopes = params.scopes;
   }
 
   private async ensureValidAccessToken(): Promise<string> {
-    const bufferMs = 60 * 1000;
-    if (
-      this.accessToken &&
-      (!this.tokenExpiresAt || this.tokenExpiresAt.getTime() - bufferMs > Date.now())
-    ) {
-      return this.accessToken;
-    }
-
-    if (!this.refreshToken) {
-      await prisma.workspaceIntegration.update({
-        where: { id: this.integrationId },
-        data: { status: "EXPIRED", lastError: "Brak refresh tokena — połącz konto ponownie." },
+    try {
+      const tokenData = await getValidWorkspaceGoogleToken({
+        integrationId: this.integrationId,
       });
-      throw new GmailAuthError("Brak refresh tokena dla integracji Gmail.");
+      return tokenData.accessToken;
+    } catch (err) {
+      if (err instanceof WorkspaceGoogleTokenError) {
+        throw new GmailAuthError(err.message);
+      }
+      throw err;
     }
-
-    const clientId = process.env.GOOGLE_WORKSPACE_CLIENT_ID?.trim();
-    const clientSecret = process.env.GOOGLE_WORKSPACE_CLIENT_SECRET?.trim();
-    if (!clientId || !clientSecret) {
-      throw new GmailAuthError("Brak GOOGLE_WORKSPACE_CLIENT_ID / SECRET w .env.");
-    }
-
-    const res = await fetch(GOOGLE_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: this.refreshToken,
-        grant_type: "refresh_token",
-      }),
-    });
-
-    const data = (await res.json()) as {
-      access_token?: string;
-      expires_in?: number;
-      error?: string;
-      error_description?: string;
-    };
-
-    if (!res.ok || !data.access_token) {
-      const msg = data.error_description || data.error || "Token refresh failed";
-      await prisma.workspaceIntegration.update({
-        where: { id: this.integrationId },
-        data: { status: "EXPIRED", lastError: msg },
-      });
-      throw new GmailAuthError(`Nie udało się odświeżyć tokena Gmail: ${msg}`);
-    }
-
-    this.accessToken = data.access_token;
-    this.tokenExpiresAt = data.expires_in
-      ? new Date(Date.now() + data.expires_in * 1000)
-      : null;
-
-    await prisma.workspaceIntegration.update({
-      where: { id: this.integrationId },
-      data: {
-        encryptedAccessToken: encryptSecret(this.accessToken),
-        tokenExpiresAt: this.tokenExpiresAt,
-        status: "CONNECTED",
-        lastError: null,
-      },
-    });
-
-    return this.accessToken;
   }
 
   private async gmailFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -214,6 +154,7 @@ export class GmailApiProvider implements EmailTransportProvider {
         "Content-Type": "application/json",
         ...(init?.headers || {}),
       },
+      signal: AbortSignal.timeout(GMAIL_FETCH_TIMEOUT_MS),
     });
 
     if (!res.ok) {
@@ -392,30 +333,26 @@ export async function getActiveGmailProvider(): Promise<{
   integrationId: string;
   scopes: string | null;
 } | null> {
-  // Allow recovering integrations marked ERROR if a refresh token is present
-  const integration = await prisma.workspaceIntegration.findFirst({
-    where: {
-      provider: "GMAIL_OAUTH",
-      OR: [
-        { status: "CONNECTED" },
-        { status: "ERROR", encryptedRefreshToken: { not: null } },
-      ],
-    },
-    orderBy: { updatedAt: "desc" },
-  });
-
-  if (!integration || !integration.encryptedAccessToken) return null;
-
-  const provider = new GmailApiProvider({
-    integrationId: integration.id,
-    accountEmail: integration.accountEmail,
-    accessToken: decryptSecret(integration.encryptedAccessToken),
-    refreshToken: integration.encryptedRefreshToken
-      ? decryptSecret(integration.encryptedRefreshToken)
-      : null,
-    tokenExpiresAt: integration.tokenExpiresAt,
-    scopes: integration.scopes,
-  });
-
-  return { provider, integrationId: integration.id, scopes: integration.scopes };
+  try {
+    const tokenData = await getValidWorkspaceGoogleToken();
+    const provider = new GmailApiProvider({
+      integrationId: tokenData.integrationId,
+      accountEmail: tokenData.accountEmail,
+      scopes: tokenData.scopes,
+    });
+    return {
+      provider,
+      integrationId: tokenData.integrationId,
+      scopes: tokenData.scopes,
+    };
+  } catch (err) {
+    if (
+      err instanceof WorkspaceGoogleTokenError &&
+      err.kind === "MISSING_CONFIG" &&
+      !err.integrationId
+    ) {
+      return null;
+    }
+    throw err;
+  }
 }

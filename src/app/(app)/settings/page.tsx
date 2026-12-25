@@ -4,7 +4,7 @@ import { isEmailSendingLockedByEnv } from "@/lib/email/transport";
 import { prisma } from "@/lib/prisma";
 import { getWorkspaceConfig } from "@/lib/workspace";
 import { SettingsView } from "@/components/settings/SettingsView";
-import type { ProcessStep, WorkspaceIntegrationDTO } from "@/lib/types";
+import type { CronRunLogDTO, ProcessStep, WorkspaceIntegrationDTO } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +20,7 @@ export default async function SettingsPage({
   const currentUser = await requireAuth();
   const params = await searchParams;
 
-  const [config, users, zones, templates, myPushCount, rawIntegrations] =
+  const [config, users, zones, templates, myPushCount, rawIntegrations, rawCronLogs] =
     await Promise.all([
       getWorkspaceConfig(),
       prisma.user.findMany({
@@ -50,7 +50,23 @@ export default async function SettingsPage({
             orderBy: { createdAt: "desc" },
           })
         : Promise.resolve([]),
+      currentUser.isAdmin
+        ? prisma.cronRunLog.findMany({
+            orderBy: { startedAt: "desc" },
+            take: 20,
+          })
+        : Promise.resolve([]),
     ]);
+
+  const cronLogs: CronRunLogDTO[] = rawCronLogs.map((log) => ({
+    id: log.id,
+    jobName: log.jobName,
+    status: log.status,
+    summary: log.summary,
+    durationMs: log.durationMs,
+    startedAt: log.startedAt.toISOString(),
+    finishedAt: log.finishedAt.toISOString(),
+  }));
 
   const integrations: WorkspaceIntegrationDTO[] = rawIntegrations.map((item) => ({
     id: item.id,
@@ -98,6 +114,7 @@ export default async function SettingsPage({
         _count: t._count,
       }))}
       integrations={integrations}
+      cronLogs={cronLogs}
       googleWorkspaceOAuthConfigured={googleWorkspaceOAuthConfigured}
       encryptionConfigured={isEncryptionConfigured()}
       emailSendingLockedByEnv={isEmailSendingLockedByEnv()}

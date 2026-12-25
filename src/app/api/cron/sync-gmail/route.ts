@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireApiAdmin } from "@/lib/auth-helpers";
 import { getActiveGmailProvider, GmailAuthError } from "@/lib/email/gmailProvider";
+import { recordCronRun } from "@/lib/cron-log";
 import { getWorkspaceConfig } from "@/lib/workspace";
 import { getAllZonesDTO, getSameDayLeads, parseEventMenu } from "@/lib/leads";
 import { GeminiRateLimitError } from "@/lib/ai/client";
@@ -34,12 +35,25 @@ function getInitialLookbackDays(): number {
 }
 
 async function runSync(req: Request) {
+  const startedAt = new Date();
   if (!isAuthorizedByCron(req)) {
     const authResult = await requireApiAdmin();
     if (authResult.error) return authResult.error;
   }
 
-  const active = await getActiveGmailProvider();
+  let active;
+  try {
+    active = await getActiveGmailProvider();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Błąd tokena Gmail";
+    await recordCronRun({
+      jobName: "sync-gmail",
+      status: "ERROR",
+      summary: msg,
+      startedAt,
+    });
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
   if (!active) {
     return NextResponse.json(
       {
@@ -329,6 +343,25 @@ async function runSync(req: Request) {
       },
     });
 
+    await recordCronRun({
+      jobName: "sync-gmail",
+      status: rateLimited ? "PARTIAL_RATE_LIMIT" : "OK",
+      summary: rateLimited
+        ? `Limit 429 — nowe: ${createdLeads}, dopięte: ${appendedMessages}, spam: ${skippedSpam}`
+        : `Pobrano: ${syncResult.messages.length}, nowe: ${createdLeads}, dopięte: ${appendedMessages}, spam: ${skippedSpam}`,
+      detailsJson: {
+        fetched: syncResult.messages.length,
+        createdLeads,
+        appendedMessages,
+        skippedExisting,
+        skippedSpam,
+        depositsDetected,
+        menuDiffsCreated,
+        rateLimited,
+      },
+      startedAt,
+    });
+
     return NextResponse.json({
       ok: true,
       rateLimited,
@@ -344,6 +377,13 @@ async function runSync(req: Request) {
   } catch (err) {
     const message = err instanceof Error ? err.message : "Błąd synchronizacji Gmail";
     console.error("Gmail sync error:", err);
+
+    await recordCronRun({
+      jobName: "sync-gmail",
+      status: "ERROR",
+      summary: message,
+      startedAt,
+    });
 
     // Only mark integration as ERROR for actual OAuth/Gmail API failures
     if (err instanceof GmailAuthError) {

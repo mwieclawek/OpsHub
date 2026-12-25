@@ -1,0 +1,451 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// Generic Domain Enums (ZERO venue/zone/role/POS hardcoding)
+// ============================================================
+
+enum CatalogMode {
+  EXTERNAL_URL
+  INTERNAL
+}
+
+enum ProcessInstanceStatus {
+  ACTIVE
+  COMPLETED
+}
+
+enum ReservationStatus {
+  PENDING_POS
+  ENTERED_POS
+  CANCELLED
+}
+
+enum LeadSource {
+  GMAIL
+  WEBSITE_FORM
+  VOIP_MISSED_CALL
+  VOIP_SMS
+  MANUAL
+}
+
+enum LeadStatus {
+  NEW
+  CONSULTATION
+  OFFER_SENT
+  CONFIRMED
+  LOST
+  ARCHIVED
+}
+
+enum ClientMenuLinkMode {
+  FORM
+  READ_ONLY_CONFIRM
+}
+
+enum DepositStatus {
+  NOT_REQUIRED
+  PENDING
+  REPORTED_BY_CLIENT
+  VERIFIED
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  WAITING
+  DONE
+  ARCHIVED
+}
+
+enum TaskPriority {
+  URGENT
+  NORMAL
+  LOW
+}
+
+// ============================================================
+// 2.1. WorkspaceConfig (Singleton — "Mózg Lokalu")
+// ============================================================
+
+model WorkspaceConfig {
+  id String @id @default("default")
+
+  // Branding & Venue
+  venueName      String  @default("Moja Restauracja")
+  logoUrl        String?
+  accentColorHex String  @default("#0f172a")
+  currency       String  @default("PLN")
+  defaultVatRate Decimal @default(8) @db.Decimal(5, 2)
+  timezone       String  @default("Europe/Warsaw")
+
+  // External POS naming (used dynamically in UI)
+  posSystemName String @default("System POS")
+
+  // Katalog i AI
+  catalogMode             CatalogMode @default(INTERNAL)
+  externalCatalogUrl      String?
+  cachedCatalogJson       Json        @default("{\"packages\":[],\"menuSections\":[]}")
+  cachedCatalogUpdatedAt  DateTime?
+  toneOfVoiceExamplesJson Json        @default("[]")
+  aiModelFast             String      @default("gemini-3.5-flash-lite")
+  aiModelDraft            String      @default("gemini-3.5-flash-lite")
+
+  // Economics & Operational rules
+  profitabilityRulesJson Json @default("{\"defaultFoodCostPercent\":30,\"primeTimeDays\":[5,6],\"primeTimeStartHour\":17,\"primeTimeEndHour\":23,\"defaultWalkInRevenuePerZone\":2500,\"depositPercent\":30,\"holdExpiryHours\":48}")
+  taskCategoriesJson     Json @default("[\"Operacje\",\"Kuchnia\",\"Sala\",\"Marketing\",\"Administracja\"]")
+
+  // System & Integrations
+  sharedGoogleCalendarId String?
+  zombieThresholdDays    Int       @default(10)
+  followUpSilenceHours   Int       @default(72)
+  qrReportSecretSlug     String    @unique @default(cuid())
+  lastGmailSyncAt        DateTime?
+  lastRadarCronAt        DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ============================================================
+// 2.2. User, Auth.js Models & PushSubscription
+// ============================================================
+
+model User {
+  id                 String    @id @default(cuid())
+  name               String
+  email              String    @unique
+  emailVerified      DateTime?
+  image              String?
+  passwordHash       String?
+  roleLabel          String    @default("Zespół")
+  isAdmin            Boolean   @default(false)
+  competenciesPrompt String    @default("")
+  colorHex           String    @default("#3b82f6")
+  avatarUrl          String?
+  isActive           Boolean   @default(true)
+
+  accounts          Account[]
+  sessions          Session[]
+  pushSubscriptions PushSubscription[]
+
+  enteredReservations ReservationQueue[] @relation("ReservationEnteredBy")
+  ownedLeads          Lead[]             @relation("LeadOwner")
+  ballInCourtLeads    Lead[]             @relation("LeadBallInCourt")
+  verifiedDeposits    Lead[]             @relation("LeadDepositVerifiedBy")
+  ownedTasks          Task[]             @relation("TaskOwner")
+  internalNotes       InternalNote[]     @relation("InternalNoteAuthor")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userAgent String   @default("")
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ============================================================
+// 2.3. Zone (Dynamic venue zones)
+// ============================================================
+
+model Zone {
+  id                      String   @id @default(cuid())
+  name                    String   @unique
+  maxCapacity             Int
+  exclusiveBuyoutThreshold Int?
+  isSeasonal              Boolean  @default(false)
+  isActive                Boolean  @default(true)
+  walkInOpportunityCost   Decimal? @db.Decimal(10, 2)
+  sortOrder               Int      @default(0)
+
+  leads Lead[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ============================================================
+// 2.4. ProcessTemplate & ProcessInstance
+// ============================================================
+
+model ProcessTemplate {
+  id                    String            @id @default(cuid())
+  name                  String            @unique
+  description           String?
+  defaultRecurrenceDays Int?
+  stepsJson             Json              @default("[]")
+  instances             ProcessInstance[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ProcessInstance {
+  id         String                @id @default(cuid())
+  templateId String
+  name       String
+  targetDate DateTime
+  status     ProcessInstanceStatus @default(ACTIVE)
+
+  template ProcessTemplate @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  tasks    Task[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+  @@index([templateId])
+}
+
+// ============================================================
+// 2.5. ReservationQueue (Regular table reservations for POS)
+// ============================================================
+
+model ReservationQueue {
+  id              String            @id @default(cuid())
+  guestName       String
+  guestPhone      String
+  guestEmail      String?
+  reservationDate DateTime
+  guestCount      Int
+  notes           String?
+  status          ReservationStatus @default(PENDING_POS)
+  enteredByUserId String?
+  enteredAt       DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  enteredBy User? @relation("ReservationEnteredBy", fields: [enteredByUserId], references: [id], onDelete: SetNull)
+
+  @@index([status, reservationDate])
+}
+
+// ============================================================
+// 2.6. Lead (CRM — Private events, groups, B2B)
+// ============================================================
+
+model Lead {
+  id     String     @id @default(cuid())
+  source LeadSource @default(MANUAL)
+  status LeadStatus @default(NEW)
+
+  // Ownership
+  ownerId           String
+  ballInCourtUserId String?
+
+  // Client & Gmail Thread
+  clientName         String
+  clientEmail        String?
+  clientPhone        String?
+  gmailThreadId      String? @unique
+  gmailLastMessageId String?
+  subject            String
+
+  // Event parameters & Zone
+  eventDate         DateTime?
+  eventTimeSlot     String?
+  durationLabel     String?
+  guestCount        Int?
+  eventType         String?
+  dietaryNotes      String?
+  zoneId            String?
+  isExclusiveBuyout Boolean   @default(false)
+
+  // AI & Deterministic Economics
+  aiSummary     String? @db.Text
+  aiConfidence  Float?
+  aiDraftReply  String? @db.Text
+  economicsJson Json?
+
+  // Hybrid Menu & Execution
+  offerTemplateSlug     String?
+  clientMenuToken       String             @unique @default(cuid())
+  clientMenuLinkMode    ClientMenuLinkMode @default(FORM)
+  clientMenuSubmittedAt DateTime?
+  eventMenuJson         Json?
+  pendingMenuDiffJson   Json?
+
+  // 4-state Deposit workflow
+  depositStatus           DepositStatus @default(NOT_REQUIRED)
+  depositAmount           Decimal?      @db.Decimal(10, 2)
+  depositDueDate          DateTime?
+  depositReportedAt       DateTime?
+  depositProofNote        String?
+  depositVerifiedAt       DateTime?
+  depositVerifiedByUserId String?
+  agreedPricePerPerson    Decimal?      @db.Decimal(10, 2)
+  extraChargesJson        Json?
+
+  // Activity & Calendar
+  offerSentAt           DateTime?
+  lastActivityAt        DateTime  @default(now())
+  nextFollowUpAt        DateTime?
+  googleCalendarEventId String?
+
+  owner             User           @relation("LeadOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  ballInCourtUser   User?          @relation("LeadBallInCourt", fields: [ballInCourtUserId], references: [id], onDelete: SetNull)
+  depositVerifiedBy User?          @relation("LeadDepositVerifiedBy", fields: [depositVerifiedByUserId], references: [id], onDelete: SetNull)
+  zone              Zone?          @relation(fields: [zoneId], references: [id], onDelete: SetNull)
+  messages          LeadMessage[]
+  internalNotes     InternalNote[]
+  tasks             Task[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+  @@index([ownerId])
+  @@index([eventDate, zoneId])
+  @@index([depositStatus])
+}
+
+// ============================================================
+// 2.7. LeadMessage, InternalNote & Task
+// ============================================================
+
+model LeadMessage {
+  id             String           @id @default(cuid())
+  leadId         String
+  direction      MessageDirection
+  sender         String
+  bodyText       String           @db.Text
+  hasAttachments Boolean          @default(false)
+  sentAt         DateTime         @default(now())
+  externalId     String?          @unique
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId, sentAt])
+}
+
+model InternalNote {
+  id        String   @id @default(cuid())
+  leadId    String?
+  taskId    String?
+  authorId  String
+  content   String   @db.Text
+  createdAt DateTime @default(now())
+
+  // SECURITY: InternalNote is strictly internal — NEVER sent to clients or printed on guest menus.
+  lead   Lead? @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  task   Task? @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author User  @relation("InternalNoteAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([leadId])
+  @@index([taskId])
+}
+
+model Task {
+  id                    String       @id @default(cuid())
+  title                 String
+  description           String?      @db.Text
+  status                TaskStatus   @default(TODO)
+  waitingOn             String?
+  priority              TaskPriority @default(NORMAL)
+  category              String       @default("Operacje")
+  ownerId               String
+  dueDate               DateTime?
+  lastActivityAt        DateTime     @default(now())
+  isRecurring           Boolean      @default(false)
+  recurrenceRule        String?
+  processInstanceId     String?
+  relatedLeadId         String?
+  googleCalendarEventId String?
+  checklistJson         Json         @default("[]")
+  photoUrl              String?
+
+  owner           User             @relation("TaskOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  processInstance ProcessInstance? @relation(fields: [processInstanceId], references: [id], onDelete: SetNull)
+  relatedLead     Lead?            @relation(fields: [relatedLeadId], references: [id], onDelete: SetNull)
+  internalNotes   InternalNote[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+  @@index([ownerId])
+  @@index([dueDate])
+  @@index([lastActivityAt])
+  @@index([processInstanceId])
+}
+
+// ============================================================
+// 2.8. WorkspaceIntegration (Venue-level encrypted OAuth/IMAP)
+// ============================================================
+
+model WorkspaceIntegration {
+  id                    String    @id @default(cuid())
+  provider              String    // "GMAIL_OAUTH" | "IMAP_SMTP"
+  accountEmail          String
+  label                 String?
+  encryptedAccessToken  String?   @db.Text
+  encryptedRefreshToken String?   @db.Text
+  tokenExpiresAt        DateTime?
+  scopes                String?
+  status                String    @default("DISCONNECTED") // "CONNECTED" | "EXPIRED" | "ERROR" | "DISCONNECTED"
+  lastSyncAt            DateTime?
+  lastError             String?   @db.Text
+  metadataJson          Json?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@unique([provider, accountEmail])
+  @@index([provider, status])
+}

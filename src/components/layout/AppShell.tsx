@@ -65,6 +65,78 @@ export function AppShell({
   const [taskPriority, setTaskPriority] = React.useState<"URGENT" | "NORMAL" | "LOW">("NORMAL");
   const [taskDueDate, setTaskDueDate] = React.useState("");
 
+  // Voice-to-Task recorder state
+  const [recording, setRecording] = React.useState(false);
+  const [voiceProcessing, setVoiceProcessing] = React.useState(false);
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const audioChunksRef = React.useRef<Blob[]>([]);
+
+  async function toggleVoiceRecording() {
+    setFormError(null);
+    if (recording) {
+      mediaRecorderRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+
+    if (typeof window === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setFormError("Twoja przeglądarka nie obsługuje nagrywania audio.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+        if (blob.size === 0) return;
+
+        setVoiceProcessing(true);
+        try {
+          const fd = new FormData();
+          fd.append("file", blob, "voice-task.webm");
+          const res = await fetch("/api/ai/voice-to-task", {
+            method: "POST",
+            body: fd,
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || "Błąd rozpoznawania nagrania");
+
+          setQuickMode("task");
+          if (data.title) setTaskTitle(data.title);
+          if (data.description) setTaskDesc(data.description);
+          if (data.ownerId) setTaskOwnerId(data.ownerId);
+          if (data.category) setTaskCategory(data.category);
+          if (data.priority) setTaskPriority(data.priority);
+          if (data.dueDate) setTaskDueDate(data.dueDate);
+        } catch (err) {
+          setFormError(
+            err instanceof Error ? err.message : "Nie udało się przetworzyć nagrania."
+          );
+        } finally {
+          setVoiceProcessing(false);
+        }
+      };
+
+      recorder.start();
+      setRecording(true);
+    } catch {
+      setFormError("Brak dostępu do mikrofonu.");
+    }
+  }
+
   // Reservation form state
   const [guestName, setGuestName] = React.useState("");
   const [guestPhone, setGuestPhone] = React.useState("");
@@ -404,12 +476,26 @@ export function AppShell({
           </button>
         </div>
 
-        <div className="mb-4 flex items-center justify-between rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2">
-          <div className="flex items-center gap-2 text-xs text-slate-600">
-            <Mic className="h-4 w-4 text-slate-400" />
-            <span>Dyktowanie głosowe (Voice-to-Task AI)</span>
+        <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+          <div className="flex items-center gap-2 text-xs text-slate-700">
+            <Mic className={cn("h-4 w-4", recording ? "animate-pulse text-red-600" : "text-slate-500")} />
+            <span>
+              {recording
+                ? "Nagrywanie... dotknij, aby zatrzymać"
+                : voiceProcessing
+                  ? "Analiza nagrania przez AI..."
+                  : "Podyktuj zadanie głosem (AI)"}
+            </span>
           </div>
-          <Badge variant="default">Faza 2</Badge>
+          <Button
+            type="button"
+            size="sm"
+            variant={recording ? "destructive" : "outline"}
+            disabled={voiceProcessing}
+            onClick={toggleVoiceRecording}
+          >
+            {recording ? "Stop" : "Nagraj"}
+          </Button>
         </div>
 
         <form onSubmit={handleQuickSubmit} className="space-y-3">

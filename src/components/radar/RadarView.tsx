@@ -87,6 +87,20 @@ export function RadarView({
     }
   }
 
+  async function verifyDeposit(leadId: string) {
+    setBusyId(leadId);
+    try {
+      await fetch(`/api/leads/${leadId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ depositStatus: "VERIFIED" }),
+      });
+      router.refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function runZombieAction(
     id: string,
     zombieAction: "TAKE_TODAY" | "POSTPONE_7_DAYS" | "ARCHIVE"
@@ -253,12 +267,11 @@ export function RadarView({
             ) : (
               <div className="divide-y divide-slate-100">
                 {attentionLeads.map((lead) => (
-                  <Link
+                  <div
                     key={lead.id}
-                    href="/leads"
-                    className="flex items-center justify-between gap-3 py-3 hover:bg-slate-50"
+                    className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between"
                   >
-                    <div className="min-w-0">
+                    <Link href={`/leads/${lead.id}`} className="min-w-0 hover:underline">
                       <p className="truncate text-sm font-medium text-slate-900">
                         {lead.clientName} — {lead.subject}
                       </p>
@@ -267,17 +280,23 @@ export function RadarView({
                         {lead.guestCount ? ` · ${lead.guestCount} os.` : ""}
                         {lead.zoneName ? ` · ${lead.zoneName}` : ""}
                       </p>
+                    </Link>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {lead.depositStatus === "REPORTED_BY_CLIENT" ? (
+                        <Button
+                          size="sm"
+                          variant="success"
+                          disabled={busyId === lead.id}
+                          onClick={() => verifyDeposit(lead.id)}
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          Potwierdź wpłatę ✓
+                        </Button>
+                      ) : (
+                        <Badge variant="info">Nowy lead</Badge>
+                      )}
                     </div>
-                    <Badge
-                      variant={
-                        lead.depositStatus === "REPORTED_BY_CLIENT" ? "warning" : "info"
-                      }
-                    >
-                      {lead.depositStatus === "REPORTED_BY_CLIENT"
-                        ? "Zadatek zgłoszony"
-                        : "Nowy lead"}
-                    </Badge>
-                  </Link>
+                  </div>
                 ))}
               </div>
             )}

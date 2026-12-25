@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { requireApiAuth } from "@/lib/auth-helpers";
+import { recalculateLeadEconomicsFromDb } from "@/lib/leads";
 
 const createLeadSchema = z.object({
   clientName: z.string().min(1, "Nazwa klienta jest wymagana"),
@@ -99,6 +100,8 @@ export async function POST(req: Request) {
         zone: { select: { name: true } },
       },
     });
+
+    await recalculateLeadEconomicsFromDb(created.id).catch(() => {});
 
     return NextResponse.json(
       {

@@ -21,7 +21,9 @@ export const profitabilityRulesSchema = z.object({
   primeTimeStartHour: z.coerce.number().int().min(0).max(23).default(17),
   primeTimeEndHour: z.coerce.number().int().min(0).max(23).default(23),
   defaultWalkInRevenuePerZone: z.coerce.number().min(0).default(2500),
+  depositMode: z.enum(["PERCENT", "FIXED_AMOUNT"]).default("PERCENT"),
   depositPercent: z.coerce.number().min(0).max(100).default(30),
+  depositFixedAmount: z.coerce.number().min(0).default(500),
   holdExpiryHours: z.coerce.number().int().min(1).max(720).default(48),
 });
 
@@ -195,6 +197,7 @@ export interface LeadSummaryDTO {
   zoneName: string | null;
   isExclusiveBuyout: boolean;
   depositStatus: "NOT_REQUIRED" | "PENDING" | "REPORTED_BY_CLIENT" | "VERIFIED";
+  hasPendingMenuDiff?: boolean;
   lastActivityAt: string;
   createdAt: string;
 }
@@ -214,6 +217,156 @@ export interface WorkspaceIntegrationDTO {
 }
 
 // ============================================================
+// Phase 2: Hybrid Menu, Diff, Extra Charges, Economics & Lead DTOs
+// ============================================================
+
+export const eventMenuItemSchema = z.object({
+  name: z.string().min(1),
+  quantityNote: z.string().optional().default(""),
+  isCustom: z.boolean().optional().default(false),
+  requiresKitchenApproval: z.boolean().optional().default(false),
+  kitchenNote: z.string().optional().default(""),
+});
+
+export type EventMenuItem = z.infer<typeof eventMenuItemSchema>;
+
+export const eventMenuSectionSchema = z.object({
+  title: z.string().min(1),
+  servingStyle: z.string().optional().default(""),
+  plannedServeTime: z.string().optional().default(""),
+  items: z.array(eventMenuItemSchema).default([]),
+});
+
+export type EventMenuSection = z.infer<typeof eventMenuSectionSchema>;
+
+export const dietaryBreakdownItemSchema = z.object({
+  label: z.string().min(1),
+  count: z.coerce.number().int().min(0).default(1),
+  notes: z.string().optional().default(""),
+});
+
+export type DietaryBreakdownItem = z.infer<typeof dietaryBreakdownItemSchema>;
+
+export const eventMenuSchema = z.object({
+  sections: z.array(eventMenuSectionSchema).default([]),
+  dietaryBreakdown: z.array(dietaryBreakdownItemSchema).default([]),
+  beveragesAndAlcoholNotes: z.string().optional().default(""),
+  roomSetupNotes: z.string().optional().default(""),
+  missingOrDiscrepancies: z.array(z.string()).default([]),
+});
+
+export type EventMenu = z.infer<typeof eventMenuSchema>;
+
+export const pendingMenuDiffSchema = z.object({
+  detectedAt: z.string(),
+  sourceLabel: z.string(),
+  summary: z.string(),
+  proposedMenu: eventMenuSchema,
+});
+
+export type PendingMenuDiff = z.infer<typeof pendingMenuDiffSchema>;
+
+export const extraChargeSchema = z.object({
+  label: z.string().min(1),
+  amount: z.coerce.number(),
+});
+
+export type ExtraCharge = z.infer<typeof extraChargeSchema>;
+
+export interface PackageEconomicsItem {
+  slug: string;
+  name: string;
+  pricePerPerson: number;
+  grossRevenue: number;
+  netRevenue: number;
+  estimatedFoodCost: number;
+  estimatedGrossProfit: number;
+  netProfitAfterOpportunityCost: number;
+  recommendedDeposit: number;
+  verdict: "PROFITABLE" | "MARGINAL" | "RISK";
+}
+
+export interface LeadCollisionRef {
+  id: string;
+  clientName: string;
+  zoneId: string | null;
+  zoneName: string | null;
+  guestCount: number | null;
+  status: string;
+  isExclusiveBuyout: boolean;
+}
+
+export interface LeadEconomicsResult {
+  calculatedAt: string;
+  currency: string;
+  guestCount: number;
+  zoneId: string | null;
+  zoneName: string | null;
+  zoneMaxCapacity: number | null;
+  capacityExceeded: boolean;
+  vatRate: number;
+  foodCostPercent: number;
+  depositMode: "PERCENT" | "FIXED_AMOUNT";
+  depositPercent: number;
+  depositFixedAmount: number;
+  isExclusiveBuyout: boolean;
+  isPrimeTime: boolean;
+  rawWalkInOpportunityCost: number;
+  walkInOpportunityCost: number;
+  otherActiveZonesCount: number;
+  sameZoneCollision: boolean;
+  conflictingLeads: LeadCollisionRef[];
+  concurrentEventWarning: boolean;
+  concurrentLeads: LeadCollisionRef[];
+  totalConcurrentGuests: number;
+  packages: PackageEconomicsItem[];
+  notes: string[];
+}
+
+export interface LeadMessageDTO {
+  id: string;
+  direction: "INBOUND" | "OUTBOUND";
+  sender: string;
+  bodyText: string;
+  hasAttachments: boolean;
+  sentAt: string;
+  externalId: string | null;
+}
+
+export interface LeadDetailDTO extends LeadSummaryDTO {
+  ballInCourtUserId: string | null;
+  ballInCourtUserName: string | null;
+  gmailThreadId: string | null;
+  gmailLastMessageId: string | null;
+  eventTimeSlot: string | null;
+  durationLabel: string | null;
+  eventType: string | null;
+  dietaryNotes: string | null;
+  aiSummary: string | null;
+  aiConfidence: number | null;
+  aiDraftReply: string | null;
+  economicsJson: LeadEconomicsResult | null;
+  offerTemplateSlug: string | null;
+  clientMenuToken: string;
+  clientMenuLinkMode: "FORM" | "READ_ONLY_CONFIRM";
+  clientMenuSubmittedAt: string | null;
+  eventMenuJson: EventMenu | null;
+  pendingMenuDiffJson: PendingMenuDiff | null;
+  depositAmount: number | null;
+  depositDueDate: string | null;
+  depositReportedAt: string | null;
+  depositProofNote: string | null;
+  depositVerifiedAt: string | null;
+  depositVerifiedByName: string | null;
+  agreedPricePerPerson: number | null;
+  extraChargesJson: ExtraCharge[];
+  offerSentAt: string | null;
+  nextFollowUpAt: string | null;
+  messages: LeadMessageDTO[];
+  internalNotes: InternalNoteDTO[];
+}
+
+// ============================================================
 // Defaults
 // ============================================================
 
@@ -223,7 +376,9 @@ export const DEFAULT_PROFITABILITY_RULES: ProfitabilityRules = {
   primeTimeStartHour: 17,
   primeTimeEndHour: 23,
   defaultWalkInRevenuePerZone: 2500,
+  depositMode: "PERCENT",
   depositPercent: 30,
+  depositFixedAmount: 500,
   holdExpiryHours: 48,
 };
 

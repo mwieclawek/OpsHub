@@ -10,10 +10,12 @@ import {
   Mail,
   MapPin,
   Plus,
+  RefreshCw,
   Save,
   Trash2,
   Unplug,
   Users,
+  UtensilsCrossed,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,6 +26,7 @@ import { Switch } from "@/components/ui/switch";
 import { PushNotificationManager } from "@/components/pwa/PushNotificationManager";
 import { cn, formatDateTimePL } from "@/lib/utils";
 import type {
+  CachedCatalog,
   ProcessStep,
   ProcessTemplateDTO,
   UserDTO,
@@ -48,7 +51,14 @@ interface SettingsViewProps {
   integrationError?: string;
 }
 
-type TabKey = "workspace" | "users" | "zones" | "templates" | "integrations" | "system";
+type TabKey =
+  | "workspace"
+  | "catalog"
+  | "users"
+  | "zones"
+  | "templates"
+  | "integrations"
+  | "system";
 
 const TABS: Array<{
   key: TabKey;
@@ -57,6 +67,7 @@ const TABS: Array<{
   adminOnly?: boolean;
 }> = [
   { key: "workspace", label: "Lokal & Konfiguracja", icon: Building2 },
+  { key: "catalog", label: "Katalog & Oferty", icon: UtensilsCrossed },
   { key: "users", label: "Zespół", icon: Users },
   { key: "zones", label: "Strefy", icon: MapPin },
   { key: "templates", label: "Szablony procesów", icon: GitBranch },
@@ -122,6 +133,7 @@ export function SettingsView({
   );
   const [busy, setBusy] = React.useState(false);
   const [integrationLabel, setIntegrationLabel] = React.useState("");
+  const [catalog, setCatalog] = React.useState<CachedCatalog>(config.cachedCatalogJson);
 
   // ---- WorkspaceConfig state ----
   const [venueName, setVenueName] = React.useState(config.venueName);
@@ -155,8 +167,14 @@ export function SettingsView({
   const [foodCostPct, setFoodCostPct] = React.useState(
     String(config.profitabilityRulesJson.defaultFoodCostPercent)
   );
+  const [depositMode, setDepositMode] = React.useState<"PERCENT" | "FIXED_AMOUNT">(
+    config.profitabilityRulesJson.depositMode ?? "PERCENT"
+  );
   const [depositPct, setDepositPct] = React.useState(
     String(config.profitabilityRulesJson.depositPercent)
+  );
+  const [depositFixedAmount, setDepositFixedAmount] = React.useState(
+    String(config.profitabilityRulesJson.depositFixedAmount ?? 500)
   );
   const [walkInDefault, setWalkInDefault] = React.useState(
     String(config.profitabilityRulesJson.defaultWalkInRevenuePerZone)
@@ -231,7 +249,9 @@ export function SettingsView({
           profitabilityRulesJson: {
             ...config.profitabilityRulesJson,
             defaultFoodCostPercent: Number(foodCostPct),
+            depositMode,
             depositPercent: Number(depositPct),
+            depositFixedAmount: Number(depositFixedAmount),
             defaultWalkInRevenuePerZone: Number(walkInDefault),
             holdExpiryHours: Number(holdExpiryHours),
           },
@@ -481,6 +501,56 @@ export function SettingsView({
       setStatusMsg({
         type: "err",
         text: err instanceof Error ? err.message : "Błąd usuwania szablonu.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveCatalog() {
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/settings/catalog", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(catalog),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Błąd zapisu katalogu");
+      setCatalog(data.cachedCatalogJson);
+      setStatusMsg({ type: "ok", text: "Zapisano katalog pakietów i menu." });
+      router.refresh();
+    } catch (err) {
+      setStatusMsg({
+        type: "err",
+        text: err instanceof Error ? err.message : "Wystąpił błąd.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function syncCatalogFromUrl() {
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const res = await fetch("/api/settings/catalog/sync", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Błąd synchronizacji katalogu");
+      setCatalog(data.cachedCatalogJson);
+      const stats = data.syncedStats;
+      setStatusMsg({
+        type: "ok",
+        text: stats
+          ? `Zsynchronizowano katalog: ${stats.packages} pakietów, ${stats.menuSections} sekcji menu.`
+          : "Zsynchronizowano katalog z zewnętrznego URL.",
+      });
+      router.refresh();
+    } catch (err) {
+      setStatusMsg({
+        type: "err",
+        text: err instanceof Error ? err.message : "Wystąpił błąd.",
       });
     } finally {
       setBusy(false);
@@ -748,6 +818,21 @@ export function SettingsView({
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Tryb wyliczania zadatku
+                </label>
+                <Select
+                  disabled={!isAdmin}
+                  value={depositMode}
+                  onChange={(e) =>
+                    setDepositMode(e.target.value as "PERCENT" | "FIXED_AMOUNT")
+                  }
+                >
+                  <option value="PERCENT">Procent od wartości (%)</option>
+                  <option value="FIXED_AMOUNT">Stała kwota ({currency})</option>
+                </Select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
                   Domyślny zadatek (%)
                 </label>
                 <Input
@@ -757,6 +842,19 @@ export function SettingsView({
                   disabled={!isAdmin}
                   value={depositPct}
                   onChange={(e) => setDepositPct(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Domyślny zadatek — kwota ({currency})
+                </label>
+                <Input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  disabled={!isAdmin}
+                  value={depositFixedAmount}
+                  onChange={(e) => setDepositFixedAmount(e.target.value)}
                 />
               </div>
               <div>
@@ -845,7 +943,263 @@ export function SettingsView({
         </form>
       )}
 
-      {/* TAB 2: USERS */}
+      {/* TAB 2: CATALOG & OFFERS */}
+      {tab === "catalog" && (
+        <div className="space-y-4">
+          <Card>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+              <div>
+                <CardTitle>Katalog ofert i menu ({config.catalogMode})</CardTitle>
+                <CardDescription>
+                  Tryb przełączasz w „Lokal &amp; Konfiguracja”. Ostatnia aktualizacja:{" "}
+                  {config.cachedCatalogUpdatedAt
+                    ? formatDateTimePL(config.cachedCatalogUpdatedAt)
+                    : "brak"}
+                </CardDescription>
+              </div>
+              {isAdmin && (
+                <div className="flex flex-wrap gap-2">
+                  {config.catalogMode === "EXTERNAL_URL" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={syncCatalogFromUrl}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Synchronizuj z URL
+                    </Button>
+                  )}
+                  <Button size="sm" disabled={busy} onClick={saveCatalog}>
+                    <Save className="h-3.5 w-3.5" />
+                    Zapisz katalog
+                  </Button>
+                </div>
+              )}
+            </CardHeader>
+            <CardContent className="space-y-6">
+              {/* Packages */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    Pakiety okolicznościowe ({catalog.packages.length})
+                  </p>
+                  {isAdmin && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setCatalog((prev) => ({
+                          ...prev,
+                          packages: [
+                            ...prev.packages,
+                            {
+                              slug: `pakiet-${prev.packages.length + 1}`,
+                              name: "Nowy pakiet",
+                              pricePerPerson: 150,
+                              currency: config.currency,
+                              description: "",
+                            },
+                          ],
+                        }))
+                      }
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Dodaj pakiet
+                    </Button>
+                  )}
+                </div>
+
+                {catalog.packages.map((pkg, idx) => (
+                  <div
+                    key={idx}
+                    className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3"
+                  >
+                    <div className="grid gap-2 sm:grid-cols-4">
+                      <Input
+                        disabled={!isAdmin}
+                        placeholder="Slug"
+                        value={pkg.slug}
+                        onChange={(e) =>
+                          setCatalog((prev) => ({
+                            ...prev,
+                            packages: prev.packages.map((p, i) =>
+                              i === idx ? { ...p, slug: e.target.value } : p
+                            ),
+                          }))
+                        }
+                      />
+                      <Input
+                        disabled={!isAdmin}
+                        placeholder="Nazwa pakietu"
+                        value={pkg.name}
+                        onChange={(e) =>
+                          setCatalog((prev) => ({
+                            ...prev,
+                            packages: prev.packages.map((p, i) =>
+                              i === idx ? { ...p, name: e.target.value } : p
+                            ),
+                          }))
+                        }
+                      />
+                      <Input
+                        disabled={!isAdmin}
+                        type="number"
+                        step="0.01"
+                        placeholder={`Cena (${config.currency})`}
+                        value={pkg.pricePerPerson}
+                        onChange={(e) =>
+                          setCatalog((prev) => ({
+                            ...prev,
+                            packages: prev.packages.map((p, i) =>
+                              i === idx
+                                ? { ...p, pricePerPerson: Number(e.target.value) }
+                                : p
+                            ),
+                          }))
+                        }
+                      />
+                      {isAdmin && (
+                        <div className="flex justify-end">
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="text-red-600"
+                            onClick={() =>
+                              setCatalog((prev) => ({
+                                ...prev,
+                                packages: prev.packages.filter((_, i) => i !== idx),
+                              }))
+                            }
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                    <Textarea
+                      disabled={!isAdmin}
+                      rows={2}
+                      placeholder="Opis pakietu..."
+                      value={pkg.description}
+                      onChange={(e) =>
+                        setCatalog((prev) => ({
+                          ...prev,
+                          packages: prev.packages.map((p, i) =>
+                            i === idx ? { ...p, description: e.target.value } : p
+                          ),
+                        }))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* Menu Sections */}
+              <div className="space-y-3 border-t border-slate-200 pt-4">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    Sekcje standardowego menu ({catalog.menuSections.length})
+                  </p>
+                  {isAdmin && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setCatalog((prev) => ({
+                          ...prev,
+                          menuSections: [
+                            ...prev.menuSections,
+                            { title: "Nowa sekcja", servingStyle: "", items: [] },
+                          ],
+                        }))
+                      }
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Dodaj sekcję
+                    </Button>
+                  )}
+                </div>
+
+                {catalog.menuSections.map((sec, idx) => (
+                  <div
+                    key={idx}
+                    className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3"
+                  >
+                    <div className="flex gap-2">
+                      <Input
+                        disabled={!isAdmin}
+                        placeholder="Nazwa sekcji"
+                        value={sec.title}
+                        onChange={(e) =>
+                          setCatalog((prev) => ({
+                            ...prev,
+                            menuSections: prev.menuSections.map((s, i) =>
+                              i === idx ? { ...s, title: e.target.value } : s
+                            ),
+                          }))
+                        }
+                      />
+                      <Input
+                        disabled={!isAdmin}
+                        placeholder="Sposób serwowania"
+                        value={sec.servingStyle}
+                        onChange={(e) =>
+                          setCatalog((prev) => ({
+                            ...prev,
+                            menuSections: prev.menuSections.map((s, i) =>
+                              i === idx ? { ...s, servingStyle: e.target.value } : s
+                            ),
+                          }))
+                        }
+                      />
+                      {isAdmin && (
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="shrink-0 text-red-600"
+                          onClick={() =>
+                            setCatalog((prev) => ({
+                              ...prev,
+                              menuSections: prev.menuSections.filter((_, i) => i !== idx),
+                            }))
+                          }
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                    <Textarea
+                      disabled={!isAdmin}
+                      rows={2}
+                      placeholder="Pozycje oddzielone przecinkami lub nowymi liniami..."
+                      value={sec.items.join(", ")}
+                      onChange={(e) =>
+                        setCatalog((prev) => ({
+                          ...prev,
+                          menuSections: prev.menuSections.map((s, i) =>
+                            i === idx
+                              ? {
+                                  ...s,
+                                  items: e.target.value
+                                    .split(/[,\n]/)
+                                    .map((x) => x.trim())
+                                    .filter(Boolean),
+                                }
+                              : s
+                          ),
+                        }))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* TAB 3: USERS */}
       {tab === "users" && (
         <Card>
           <CardHeader className="flex-row items-center justify-between space-y-0">
